@@ -32,11 +32,18 @@ ANA = "5511900000001@s.whatsapp.net"
 BRUNO = "5511900000002@s.whatsapp.net"
 CARLA = "5511900000003@s.whatsapp.net"
 DANI = "5511900000004@s.whatsapp.net"
+ELI = "5511900000005@s.whatsapp.net"
+FABI = "5511900000006@s.whatsapp.net"
 HIDDEN_LID = "19284756301928@lid"
 
 
 def _evo():
     return EvolutionChannel(EVO_CFG)
+
+
+def test_max_mentions_is_five():
+    # The per-message ceiling the host composes against and every ``send`` enforces.
+    assert MAX_MENTIONS == 5
 
 
 def _texts_and_mentioned(fake_httpx):
@@ -101,11 +108,11 @@ async def test_mentioned_only_in_the_chunk_that_holds_the_token(fake_httpx):
 
 async def test_more_than_max_mentions_raises_before_any_http(fake_httpx):
     fake_httpx.routes = {"sendText": FakeResponse({"key": {"id": "T"}})}
-    four = [Mention(ANA, "Ana"), Mention(BRUNO, "Bruno"),
-            Mention(CARLA, "Carla"), Mention(DANI, "Dani")]
-    assert len(four) == MAX_MENTIONS + 1
+    over = [Mention(ANA, "Ana"), Mention(BRUNO, "Bruno"), Mention(CARLA, "Carla"),
+            Mention(DANI, "Dani"), Mention(ELI, "Eli"), Mention(FABI, "Fabi")]
+    assert len(over) == MAX_MENTIONS + 1
     with pytest.raises(ValueError):
-        await _evo().send("123@g.us", OutboundMessage(text="hi @everyone", mentions=four))
+        await _evo().send("123@g.us", OutboundMessage(text="hi @everyone", mentions=over))
     assert [c for c in fake_httpx.calls if "sendText" in c["url"]] == []  # nothing was sent
 
 
@@ -159,6 +166,8 @@ TG_ANA = "100000001"
 TG_BRUNO = "100000002"
 TG_CARLA = "100000003"
 TG_DANI = "100000004"
+TG_ELI = "100000005"
+TG_FABI = "100000006"
 
 
 def _tg_bodies(fake_httpx):
@@ -227,11 +236,11 @@ async def test_telegram_absent_token_yields_no_entity_and_warns_without_id(fake_
 
 async def test_telegram_more_than_max_mentions_raises_before_any_http(fake_httpx):
     fake_httpx.routes = {"sendMessage": FakeResponse({"result": {"message_id": 7}})}
-    four = [Mention(TG_ANA, "Ana"), Mention(TG_BRUNO, "Bruno"),
-            Mention(TG_CARLA, "Carla"), Mention(TG_DANI, "Dani")]
-    assert len(four) == MAX_MENTIONS + 1
+    over = [Mention(TG_ANA, "Ana"), Mention(TG_BRUNO, "Bruno"), Mention(TG_CARLA, "Carla"),
+            Mention(TG_DANI, "Dani"), Mention(TG_ELI, "Eli"), Mention(TG_FABI, "Fabi")]
+    assert len(over) == MAX_MENTIONS + 1
     with pytest.raises(ValueError):
-        await _tg().send("42", OutboundMessage(text="Ana Bruno Carla Dani", mentions=four))
+        await _tg().send("42", OutboundMessage(text="Ana Bruno Carla Dani Eli Fabi", mentions=over))
     assert [c for c in fake_httpx.calls if "sendMessage" in c["url"]] == []  # nothing was sent
 
 

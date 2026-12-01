@@ -378,7 +378,7 @@ class Mention:
 
 #: The most members one message may @-mention. The host never composes more; a send given more
 #: raises ``ValueError`` — the net, not a path the host is expected to reach.
-MAX_MENTIONS = 3
+MAX_MENTIONS = 5
 
 
 def label_mention_token(user_id: str, label: str) -> str:
