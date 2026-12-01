@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.19 — 2026-12-01
+
+### Changed
+- **A message may now @-mention up to five members.** `MAX_MENTIONS` rises from 3 to 5; a
+  `mentions` list longer than the ceiling still raises `ValueError` before any HTTP, on every
+  channel's `send` (and it still guards the poll path). Nothing else about how a mention is
+  composed or delivered changes.
+
 ## 0.1.18 — 2026-11-25
 
 ### Added
