@@ -283,7 +283,7 @@ async def test_a_name_with_no_address_at_all_is_still_a_named_error(fake_network
 
 # ── the denominator: what one message costs in name lookups ────────────────────
 async def test_one_name_lookup_per_message_however_many_chunks_it_becomes(fake_network):
-    """The probe the owner asked for, with its denominator: resolutions per MESSAGE.
+    """The probe, with its denominator: resolutions per MESSAGE.
 
     A long reply becomes several provider calls, and the question "what is this connecting to,
     and how often" is only answerable against that count. The connection is pooled and the family
