@@ -204,6 +204,25 @@ a **visible image** on every channel (Telegram `sendPhoto`, WhatsApp `sendMedia`
 `mediatype: image`, Cloud API `type: image`); any other MIME — WebP included — or none goes as a
 document attachment, as before.
 
+**The "typing…" indicator (`send_typing`).** While a turn runs, show the contact that a reply is
+coming:
+
+```python
+sent = await channel.send_typing(msg.sender)   # True = a provider call was made; False = no-op
+```
+
+It is best-effort and ephemeral (the outbound twin of inbound `parse_presence`): one provider
+call, no retry, a short timeout, and it never raises — a transport failure is swallowed and
+reported as `False`, the same value a channel with no typing surface returns without a call. The
+provider expires the indicator a few seconds after the call, so to keep it up for the length of a
+turn a host **loops** it (a ~4s keepalive) and stops when the reply is sent. `TelegramChannel`
+(`sendChatAction`, `typing`) and `EvolutionChannel` (`/chat/sendPresence`, `composing`) return
+`True`; `WhatsAppCloudChannel` and `WebChannel` are no-ops returning `False`, which is the signal
+the keepalive reads to stop looping. Pass `recording=True` for the "recording audio" variant
+(Telegram `record_voice`, Evolution `recording`) when the reply will be a voice note. Because a
+host may pin a gateway version without this method yet, probe for it —
+`getattr(channel, "send_typing", None)` — before calling.
+
 **Answering in a group (Telegram, 0.1.4):** send to `msg.sender` (the room) and set
 `reply_to_message_id=msg.message_id`. The first text chunk is threaded to that message
 (`reply_parameters`, with `allow_sending_without_reply`, so a deleted original never costs the

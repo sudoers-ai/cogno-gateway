@@ -86,6 +86,15 @@ veja `cogno/core/logging.py` no host como referência.
   `whatsapp` da tabela de markup, e o rótulo é o que os distingue. Qual dialecto
   correu lê-se melhor no par de números do que na tabela: a troca perde um
   carácter por delimitador, a remoção perde dois.
+- **WARNING em `event=typing_failed`, com SÓ `error=<classe>`.** É a única linha de `send_typing`
+  (o indicador "a escrever…", o irmão de saída do `parse_presence` de entrada): dispara quando a
+  única chamada HTTP ao provedor falha por transporte, em `TelegramChannel` (`sendChatAction`) e em
+  `EvolutionChannel` (`/chat/sendPresence`). É uma condição RECUPERADA por construção — o indicador
+  é efémero e best-effort, nunca levanta para o turno que corre por trás dele, e devolve `False` em
+  vez de falhar; o keepalive do host chama-o outra vez daí a segundos. Leva apenas a CLASSE da
+  excepção, nunca o `str(exc)` (um URL da Bot API leva o token) nem o `number`/`chat_id` do
+  destinatário. Não há linha de caminho feliz: o sucesso devolve `True` sem registar nada, e um
+  canal sem superfície de "a escrever" (Web, WhatsApp Cloud) devolve `False` sem chamada e sem log.
 - **WARNING em `event=ip_family_fallback`** — mesma excepção que o `send_retry`: é uma condição
   RECUPERADA. A mensagem saiu, e esta é a única linha que diz que uma família de endereços teve
   de ser abandonada para que saísse. O `phase=` distingue as duas metades da ligação (`tcp` = o

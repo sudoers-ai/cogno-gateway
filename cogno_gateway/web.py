@@ -125,6 +125,12 @@ class WebChannel:
         _ = self.serialize(recipient, message)
         return SendResult(ok=True)
 
+    async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
+        """No typing surface: this channel's only outbound door is the dict the host returns in
+        the HTTP response, so there is nothing to signal between requests. A no-op that makes no
+        call and returns ``False`` — the signal a keepalive reads to stop looping."""
+        return False
+
     def serialize(self, recipient: str, message: OutboundMessage) -> dict:
         """The JSON the host returns to the widget (``{session_id, response, …}``).
 

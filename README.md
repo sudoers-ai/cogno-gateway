@@ -13,7 +13,7 @@ webhook → verify + parse_inbound → [audio? fetch_media → vox STT] → PIPE
 
 ## One port, pluggable channels
 
-Every adapter satisfies the `Channel` protocol — `verify` · `parse_inbound` · `fetch_media` · `send` — so the host treats Telegram, WhatsApp, and Web uniformly:
+Every adapter satisfies the `Channel` protocol — `verify` · `parse_inbound` · `fetch_media` · `send` · `send_typing` — so the host treats Telegram, WhatsApp, and Web uniformly:
 
 ```python
 from cogno_gateway import create_channel, ChannelConfig, OutboundMessage
@@ -45,6 +45,19 @@ await wa.send(room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mentio
 ```
 
 `mention_token` is the single definition of how a mention appears per channel. On **WhatsApp** via `EvolutionChannel` it is `"@" + <id digits>` (WhatsApp shows each member the contact's own name in place of the token); `EvolutionChannel` then sends `sendText` with `"mentioned": [<ids>]`, only on the chunk that carries the tokens, and never `mentionsEveryOne`. At most `MAX_MENTIONS` (3) per message — more raises `ValueError` before any call. A **LID** (`<digits>@lid`) cannot be mentioned in this Evolution version, so its token is the plain label and it is left out of `mentioned` (mention a member by the phone JID the parser exposes as `author`). On **Telegram** the token is the plain `label` too, but `TelegramChannel.send` notifies the member with a `text_mention` entity placed **over** that label on `sendMessage`, carrying their numeric `user.id` — so a member with no public `@username` is still pinged. The entity `offset` and `length` are in **UTF-16 code units** (an emoji is a surrogate pair, counting as two); the gateway sets no `parse_mode`, so the entities are the only parse surface and the text is sent literally. The same `MAX_MENTIONS` and `event=mention_token_absent` rules apply. The **WhatsApp Cloud API** (no groups) and the **web widget** still return the plain `label`, send the text as-is, and log `event=mentions_unsupported` (no id). See [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#3-replying-outbound).
+
+## The "typing…" indicator
+
+`await channel.send_typing(recipient)` shows the contact that a reply is on its way. It is **best-effort and ephemeral** — the outbound twin of inbound presence (`parse_presence`): one provider call, no retry, a short timeout, and never a `SendResult` or a message id. The provider expires the indicator a few seconds after the call, so a host that wants it to persist for the length of a turn **calls it on a loop** (a ~4s keepalive) and stops when the reply is sent. A failure is swallowed and reported as `False`, never raised — a typing indicator must not break the turn running behind it.
+
+| channel | `send_typing` | provider call |
+| --- | --- | --- |
+| `TelegramChannel` | `sendChatAction` with `action: "typing"` | yes → `True` |
+| `EvolutionChannel` (WhatsApp) | `/chat/sendPresence` with `presence: "composing"` | yes → `True` |
+| `WhatsAppCloudChannel` | no-op (presence is not a business-webhook capability) | none → `False` |
+| `WebChannel` | no-op (the reply is the HTTP response; nothing to signal between requests) | none → `False` |
+
+`send_typing(recipient, recording=True)` asks for the "recording audio" variant where the channel distinguishes it (Telegram `record_voice`, Evolution `recording`) — for a voice-note reply. The `False` return of a channel that has no typing surface is the signal a keepalive reads to **stop looping** rather than spin.
 
 ## 1:1 by default — groups only on Telegram, only when the host opts in
 
