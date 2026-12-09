@@ -123,7 +123,8 @@ prov = EvolutionWhatsAppProvisioner(
     webhook_base="https://my.app",                       # the public URL YOU serve
     webhook_secret=secret,                               # → webhook headers.apikey
     instance_template="myapp_{account}",                 # your naming, not ours
-    webhook_path_template="/webhook/whatsapp_evo-{account}")
+    webhook_path_template="/webhook/whatsapp_evo-{account}",
+    groups_ignore=True)                                  # drop group messages at the provider
 
 conn = await prov.connect("acct-42")          # → WhatsAppConnection(qrcode_base64=…, status=…)
 st   = await prov.probe("acct-42")            # → WhatsAppStatus(state="open", webhook_ok=…) — reads only
