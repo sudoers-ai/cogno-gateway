@@ -203,8 +203,8 @@ async def test_connect_ignores_groups_by_default():
 
 
 async def test_connect_with_groups_on_creates_an_instance_that_hears_groups():
-    """Live 2026-12-06: a forced re-create wrote ``groupsIgnore: True`` while the host had WhatsApp
-    groups ON — Evolution dropped every ``@g.us`` before the webhook, silently."""
+    """A forced re-create that writes ``groupsIgnore: True`` while the host has WhatsApp groups
+    ON makes Evolution drop every ``@g.us`` before the webhook, silently."""
     http, prov = _evo({("POST", "/instance/create"): _Resp(201, {"base64": "QR"})},
                       groups_ignore=False)
     await prov.connect("acct", force=True)
