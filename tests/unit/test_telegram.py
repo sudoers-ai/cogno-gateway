@@ -50,6 +50,48 @@ def test_parse_photo_and_document():
     assert doc.kind == MessageKind.DOCUMENT and doc.media.filename == "a.pdf"
 
 
+def test_parse_video_with_caption():
+    msg = _ch().parse_inbound({"message": {
+        "chat": {"id": 1}, "message_id": 8, "caption": "olha isso",
+        "video": {"file_id": "V", "mime_type": "video/quicktime", "file_name": "clip.mov"}}})
+    assert msg.kind == MessageKind.VIDEO and msg.text == "olha isso"
+    assert msg.media.ref == "V" and msg.media.mime == "video/quicktime"
+    assert msg.media.filename == "clip.mov" and msg.message_id == "8"
+
+
+def test_parse_video_without_mime_defaults_to_mp4():
+    msg = _ch().parse_inbound({"message": {"chat": {"id": 1}, "video": {"file_id": "V"}}})
+    assert msg.kind == MessageKind.VIDEO and msg.media.mime == "video/mp4" and msg.text == ""
+
+
+def test_parse_video_note_is_video():
+    # A round video message: no mime_type, no caption on the wire.
+    msg = _ch().parse_inbound({"message": {
+        "chat": {"id": 1}, "video_note": {"file_id": "VN", "length": 240, "duration": 3}}})
+    assert msg.kind == MessageKind.VIDEO and msg.media.ref == "VN"
+    assert msg.media.mime == "video/mp4" and msg.text == ""
+
+
+def test_parse_animation_is_video_not_document():
+    # Telegram ALSO sets `document` on an animation (backward compatibility); it must not
+    # arrive as a DOCUMENT.
+    msg = _ch().parse_inbound({"message": {
+        "chat": {"id": 1}, "caption": "kkk",
+        "animation": {"file_id": "A", "mime_type": "video/mp4", "file_name": "x.gif.mp4"},
+        "document": {"file_id": "A", "mime_type": "video/mp4", "file_name": "x.gif.mp4"}}})
+    assert msg.kind == MessageKind.VIDEO and msg.media.ref == "A" and msg.text == "kkk"
+
+
+def test_parse_video_in_an_accepted_group_keeps_the_group_fields():
+    ch = TelegramChannel(ChannelConfig(token="BOT123", secret="sek", accept_groups=True))
+    msg = ch.parse_inbound({"message": {
+        "chat": {"id": -100, "type": "supergroup", "title": "T"},
+        "from": {"id": 9, "is_bot": False}, "message_id": 3,
+        "video": {"file_id": "V", "mime_type": "video/mp4"}}})
+    assert msg.kind == MessageKind.VIDEO and msg.media.ref == "V"
+    assert msg.conversation_id == "-100" and msg.author == "9"
+
+
 def test_parse_reaction_and_skips_group():
     msg = _ch().parse_inbound({"message_reaction": {
         "chat": {"id": 5, "type": "private"}, "message_id": 99,
