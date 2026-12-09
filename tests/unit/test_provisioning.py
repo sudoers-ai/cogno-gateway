@@ -192,6 +192,25 @@ async def test_connect_reads_a_top_level_base64_too():
     assert (await prov.connect("acct")).qrcode_base64 == "FLATQR"
 
 
+def _create_bodies(http):
+    return [c[2] for c in http.calls if c[1].endswith("/instance/create")]
+
+
+async def test_connect_ignores_groups_by_default():
+    http, prov = _evo({("POST", "/instance/create"): _Resp(201, {"base64": "QR"})})
+    await prov.connect("acct")
+    assert _create_bodies(http)[0]["groupsIgnore"] is True
+
+
+async def test_connect_with_groups_on_creates_an_instance_that_hears_groups():
+    """Live 2026-12-06: a forced re-create wrote ``groupsIgnore: True`` while the host had WhatsApp
+    groups ON — Evolution dropped every ``@g.us`` before the webhook, silently."""
+    http, prov = _evo({("POST", "/instance/create"): _Resp(201, {"base64": "QR"})},
+                      groups_ignore=False)
+    await prov.connect("acct", force=True)
+    assert _create_bodies(http)[0]["groupsIgnore"] is False
+
+
 async def test_connect_falls_back_when_the_instance_already_exists():
     """Live 2026-07-20: on an EXISTING instance ``/instance/create`` → 403 "already in use" and
     the QR showed "unavailable" forever. The fresh QR comes from ``GET /instance/connect``."""
