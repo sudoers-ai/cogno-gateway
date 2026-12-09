@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.22 — 2026-12-09
+
+### Added
+- **A channel can now show the "typing…" indicator: `Channel.send_typing(recipient, *,
+  recording=False)`.** It is the outbound twin of inbound presence (`parse_presence`):
+  best-effort and ephemeral — one provider call, no retry, a short timeout — and it returns a
+  `bool` rather than a `SendResult`, never raises, and carries no message id. `TelegramChannel`
+  sends `sendChatAction` (`typing`, or `record_voice` with `recording=True`) and
+  `EvolutionChannel` sends `/chat/sendPresence` (`composing`, or `recording`), each returning
+  `True`; `WhatsAppCloudChannel` and `WebChannel` have no typing surface and are no-ops returning
+  `False` without a call. A transport failure is swallowed and reported as `False` (logged
+  `event=typing_failed`, the exception class only) — a typing indicator must never break the turn
+  running behind it. The provider expires the indicator after a few seconds, so a host keeps it up
+  by looping the call for the length of a turn and reads a `False` as "this channel can't; stop
+  looping". See `docs/HOST_INTEGRATION.md` § *The "typing…" indicator*.
+
 ## 0.1.21 — 2026-12-09
 
 ### Fixed

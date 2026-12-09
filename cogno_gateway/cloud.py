@@ -224,6 +224,13 @@ class WhatsAppCloudChannel:
             return dl.content
 
     # ── send ──────────────────────────────────────────────────────────
+    async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
+        """No typing indicator: the WhatsApp Cloud API's typing/read receipts are tied to a
+        specific inbound message id and a business webhook is not given the contact's presence at
+        all, so there is no cheap keepalive to send. A no-op that makes no call and returns
+        ``False`` — the signal a keepalive reads to stop looping."""
+        return False
+
     def mention_token(self, user_id: str, label: str = "") -> str:
         """The WhatsApp Cloud API has no group surface, so a mention is the plain ``label`` with no
         notification (the shared no-notify rule, ``label_mention_token``)."""

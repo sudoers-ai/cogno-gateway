@@ -53,6 +53,10 @@ _MEDIA_TYPES = {
     "stickerMessage": MessageKind.STICKER,
 }
 
+# The typing presence (``send_typing``) is ephemeral and best-effort: a short timeout so it never
+# holds up the turn it runs beside, and no retry (a lost one is refreshed seconds later).
+_TYPING_TIMEOUT_SECONDS = 5.0
+
 
 def _whatsapp_mention_digits(user_id: str) -> str:
     """The digit string WhatsApp @-mentions ``user_id`` by, or ``""`` when it cannot be mentioned.
@@ -378,6 +382,28 @@ class EvolutionChannel:
         a connection failure, a 429 or a 502/503/504 — never a read timeout, which could
         duplicate a message Evolution already accepted."""
         return await post_with_retry("whatsapp", client, url, **kwargs)
+
+    async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
+        """The "typing…" presence (``/chat/sendPresence`` with ``"composing"``). One POST, NO
+        retry (unlike :meth:`send`), a short timeout: it is ephemeral and best-effort, and a
+        turn's keepalive refreshes it every few seconds. ``recording`` sends ``"recording"``
+        instead — a voice note on its way. ``number`` is derived exactly as :meth:`send` does
+        (a hidden-phone ``@lid`` sender keeps its full JID). Any transport failure is swallowed
+        and reported as ``False`` (WARNING, the exception class only): a typing indicator must
+        never raise into the turn running behind it."""
+        number = recipient if recipient.endswith("@lid") else recipient.split("@", 1)[0]
+        presence = "recording" if recording else "composing"
+        try:
+            async with build_async_client(self._cfg,
+                                          timeout=_TYPING_TIMEOUT_SECONDS) as client:
+                resp = await client.post(
+                    f"{self._base}/chat/sendPresence/{self._instance}",
+                    headers=self._headers(),
+                    json={"number": number, "presence": presence})
+            return resp.status_code < 400
+        except httpx.HTTPError as exc:
+            logger.warning("channel=whatsapp event=typing_failed error=%s", type(exc).__name__)
+            return False
 
     def mention_token(self, user_id: str, label: str = "") -> str:
         """How a WhatsApp @-mention of ``user_id`` appears in the text: ``"@" + <id digits>`` for a

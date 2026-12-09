@@ -65,6 +65,10 @@ _SECRET_HEADER = "x-telegram-bot-api-secret-token"
 #: which would silently drop a real choice from the voter's ballot.
 _MAX_POLL_OPTIONS = 10
 
+# The typing indicator (``send_typing``) is ephemeral and best-effort: a short timeout so it
+# never holds up the turn it runs beside, and no retry (a lost one is refreshed seconds later).
+_TYPING_TIMEOUT_SECONDS = 5.0
+
 # One retry, and a short pause before it. Short because the contact is waiting on the other
 # side of this call and the host is holding a turn open; a long backoff turns a lost reply
 # into a late one, which on a chat channel is barely better.
@@ -579,6 +583,26 @@ class TelegramChannel:
             dl = await client.get(f"{_API}/file/bot{self._token}/{file_path}")
             dl.raise_for_status()
             return dl.content
+
+    async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
+        """The "typing…" chat action (``sendChatAction``). One POST, NO retry, a short timeout:
+        it is ephemeral and best-effort, the opposite of :meth:`send`'s duplicate-averse retry —
+        a lost indicator is nothing, and a turn's keepalive calls this again in a few seconds
+        anyway. Telegram expires the action ~5s after this call, so a caller refreshes it.
+
+        ``recording`` sends ``record_voice`` (a voice note on its way) instead of ``typing``.
+        Any transport failure is swallowed and reported as ``False`` (logged WARNING, the class
+        only): a typing indicator must never raise into the turn running behind it."""
+        action = "record_voice" if recording else "typing"
+        try:
+            async with build_async_client(self._cfg, timeout=_TYPING_TIMEOUT_SECONDS) as client:
+                resp = await _post_once(
+                    client, f"{_API}/bot{self._token}/sendChatAction",
+                    json={"chat_id": recipient, "action": action})
+            return resp.status_code < 400
+        except httpx.HTTPError as exc:
+            logger.warning("channel=telegram event=typing_failed error=%s", type(exc).__name__)
+            return False
 
     # ── send ──────────────────────────────────────────────────────────
     def mention_token(self, user_id: str, label: str = "") -> str:

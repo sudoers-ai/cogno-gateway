@@ -45,6 +45,23 @@ class Channel(Protocol):
     async def send(self, recipient: str, message: OutboundMessage) -> SendResult:
         """Send a reply to ``recipient`` (chat id / remoteJid / session id)."""
 
+    async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
+        """Tell ``recipient`` the bot is producing a reply — the "typing…" indicator — and
+        return whether a signal was actually sent.
+
+        Best-effort and ephemeral, the OUTBOUND twin of :class:`PresenceAwareChannel`'s inbound
+        ``parse_presence``: a host calls it on a loop while a turn runs so the contact sees
+        activity, and the provider auto-expires the indicator a few seconds after the last call.
+        It is deliberately NOT a message — it has no id, is never chunked, never retried and never
+        part of ``SendResult`` — so a failure costs nothing and must never raise: a transport
+        error is swallowed and reported as ``False``, exactly as a channel that has no typing
+        surface at all returns ``False`` without a call. ``True`` means a provider call was made.
+
+        A channel that cannot show typing (the web widget, the WhatsApp Cloud API) is a no-op that
+        returns ``False`` — the signal the caller reads to stop looping. ``recording`` asks for the
+        "recording audio" variant instead, where the channel distinguishes it; a channel that does
+        not treats it the same as typing."""
+
     def mention_token(self, user_id: str, label: str = "") -> str:
         """How an @-mention of ``user_id`` APPEARS in this channel's text — the single place that
         rule lives, so a host composes a group reply with it and never writes an ``@`` by hand.
