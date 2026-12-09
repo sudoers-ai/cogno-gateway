@@ -181,9 +181,8 @@ class EvolutionWhatsAppProvisioner:
     ``groups_ignore`` is the Evolution instance setting written at ``/instance/create``. It
     defaults to ``True`` (groups dropped at the provider). A host that turns WhatsApp group
     reception on (``ChannelConfig.accept_groups``) MUST pass ``False``: Evolution drops ``@g.us``
-    before any webhook fires, so the adapter's own switch never even sees the group. Live
-    2026-12-06: a forced re-create on 12-05 rebuilt the instance with this hardcoded ``True``
-    and every group went silent with no error anywhere.
+    before any webhook fires, so the adapter's own switch never even sees the group: a forced
+    re-create with a hardcoded ``True`` leaves every group silent with no error anywhere.
     """
 
     def __init__(self, *, base_url: str, api_key: str, webhook_base: str = "",

@@ -52,7 +52,7 @@ _STATUS_LEFT = frozenset({"left", "kicked"})
 # message, and a GIF (which Telegram delivers as an MPEG-4 animation).
 _VIDEO_KEYS = ("video", "video_note", "animation")
 
-_API ="https://api.telegram.org"
+_API = "https://api.telegram.org"
 _SECRET_HEADER = "x-telegram-bot-api-secret-token"
 
 #: The most answer options a Telegram poll may carry. This channel targets **Bot API 7.0** — the
