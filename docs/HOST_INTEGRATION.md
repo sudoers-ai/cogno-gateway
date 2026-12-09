@@ -68,6 +68,8 @@ else:
 reactions carry `emoji` + `target_message_id`; replies carry `reply_to`. A tapped
 quick-reply / list option / inline button arrives as `kind=INTERACTIVE` with
 `selection: ButtonReply(id, title)` — the `id` is the payload you sent.
+On Telegram, a video, a round video message (`video_note`) and a GIF (`animation`) all arrive
+as `VIDEO` (since 0.1.20); a host that cannot watch video still sees one and can say so.
 
 **Group chats: dropped unless you opt in, and only on Telegram.** By default a message you
 receive is a 1:1 message: the Telegram adapter drops `group`/`supergroup` chats (message, button

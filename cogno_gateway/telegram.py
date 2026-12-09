@@ -48,7 +48,11 @@ logger = logging.getLogger("cogno_gateway.telegram")
 _STATUS_JOINED = frozenset({"member", "administrator"})
 _STATUS_LEFT = frozenset({"left", "kicked"})
 
-_API = "https://api.telegram.org"
+# The inbound ``Message`` fields that each arrive as ``MessageKind.VIDEO``: a video, a round video
+# message, and a GIF (which Telegram delivers as an MPEG-4 animation).
+_VIDEO_KEYS = ("video", "video_note", "animation")
+
+_API ="https://api.telegram.org"
 _SECRET_HEADER = "x-telegram-bot-api-secret-token"
 
 #: The most answer options a Telegram poll may carry. This channel targets **Bot API 7.0** — the
@@ -404,6 +408,17 @@ class TelegramChannel:
             photo = message["photo"][-1] if message["photo"] else {}  # largest size
             return mk(MessageKind.IMAGE, text=message.get("caption", ""),
                       media=MediaRef(ref=photo.get("file_id", ""), mime="image/jpeg"))
+        # A video, a round video message (``video_note``) and a GIF (``animation``) are all
+        # VIDEO. Checked BEFORE ``document``: Telegram also sets ``document`` on an animation,
+        # for backward compatibility, and that one must not arrive as a file. A ``video_note``
+        # carries no ``mime_type`` (it is always MPEG-4) and never a caption.
+        for key in _VIDEO_KEYS:
+            if key in message:
+                v = message[key] or {}
+                return mk(MessageKind.VIDEO, text=message.get("caption", ""),
+                          media=MediaRef(ref=v.get("file_id", ""),
+                                         mime=v.get("mime_type") or "video/mp4",
+                                         filename=v.get("file_name", "")))
         if "document" in message:
             d = message["document"]
             return mk(MessageKind.DOCUMENT, text=message.get("caption", ""),

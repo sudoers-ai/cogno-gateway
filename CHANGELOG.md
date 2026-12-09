@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.20 — 2026-12-09
+
+### Fixed
+- **A Telegram video now arrives as `MessageKind.VIDEO`.** `TelegramChannel` parsed text, voice,
+  audio, photo and document, and every video fell through to `UNKNOWN`, which a host has no way
+  to answer. A `video`, a round video message (`video_note`) and a GIF (`animation`) now parse
+  as `VIDEO`, the same shape as a photo or document: `media.ref` is the `file_id` (fetch it with
+  `fetch_media`), `media.mime` is the provider's `mime_type` or `video/mp4` when it sends none
+  (a `video_note` never does), `media.filename` is the `file_name` when there is one, and the
+  caption is the `text`. An `animation` is read BEFORE `document`, because Telegram also sets
+  `document` on it for backward compatibility; it no longer arrives as a file. In an accepted
+  group a video carries the group fields like any other message. No other kind changes.
+
 ## 0.1.19 — 2026-12-01
 
 ### Changed
