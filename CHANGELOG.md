@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.21 — 2026-12-09
+
+### Fixed
+- **An Evolution instance created for a host that accepts WhatsApp groups now hears them.**
+  `EvolutionWhatsAppProvisioner` wrote `groupsIgnore: true` at `/instance/create`
+  unconditionally, and Evolution drops `@g.us` traffic before any webhook fires: after a forced
+  re-create, a host with group reception on went silent in every group with no error anywhere.
+  The provisioner takes `groups_ignore` (default `True`, the previous behaviour) and writes it at
+  `/instance/create`; a host that turns group reception on (`ChannelConfig.accept_groups`) passes
+  `False`.
+
 ## 0.1.20 — 2026-12-09
 
 ### Fixed
