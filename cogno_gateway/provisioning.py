@@ -177,6 +177,13 @@ class EvolutionWhatsAppProvisioner:
     ``headers.apikey`` that :meth:`cogno_gateway.evolution.EvolutionChannel.verify` checks.
     ``health_path`` is the endpoint on ``webhook_base`` used to prove that address is alive
     before writing it (see :meth:`_webhook_base_is_live`).
+
+    ``groups_ignore`` is the Evolution instance setting written at ``/instance/create``. It
+    defaults to ``True`` (groups dropped at the provider). A host that turns WhatsApp group
+    reception on (``ChannelConfig.accept_groups``) MUST pass ``False``: Evolution drops ``@g.us``
+    before any webhook fires, so the adapter's own switch never even sees the group. Live
+    2026-12-06: a forced re-create on 12-05 rebuilt the instance with this hardcoded ``True``
+    and every group went silent with no error anywhere.
     """
 
     def __init__(self, *, base_url: str, api_key: str, webhook_base: str = "",
@@ -184,6 +191,7 @@ class EvolutionWhatsAppProvisioner:
                  instance_template: str = DEFAULT_INSTANCE_TEMPLATE,
                  webhook_path_template: str = DEFAULT_WEBHOOK_PATH_TEMPLATE,
                  health_path: str = "/health",
+                 groups_ignore: bool = True,
                  client: "Any" = None, timeout: float = 45.0) -> None:
         self._base = base_url.rstrip("/")
         self._key = api_key
@@ -194,6 +202,7 @@ class EvolutionWhatsAppProvisioner:
         self._health_path = health_path
         self._client = client
         self._timeout = timeout
+        self._groups_ignore = groups_ignore
 
     def _instance(self, account: str) -> str:
         return self._instance_template.format(account=account)
@@ -217,7 +226,8 @@ class EvolutionWhatsAppProvisioner:
         for attempt in range(3):
             resp = await self._request("POST", "/instance/create", json={
                 "instanceName": instance, "integration": "WHATSAPP-BAILEYS", "qrcode": True,
-                "readMessages": False, "groupsIgnore": True, "syncFullHistory": False})
+                "readMessages": False, "groupsIgnore": self._groups_ignore,
+                "syncFullHistory": False})
             data = resp.json() if resp.status_code < 300 else {}
             qr = (data.get("qrcode", {}) or {}).get("base64", "") or data.get("base64", "")
             if qr or resp.status_code < 300:
