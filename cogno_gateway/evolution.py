@@ -57,6 +57,17 @@ _MEDIA_TYPES = {
 # holds up the turn it runs beside, and no retry (a lost one is refreshed seconds later).
 _TYPING_TIMEOUT_SECONDS = 5.0
 
+# Evolution v2.3.7's ``/chat/sendPresence`` REQUIRES a ``delay`` (ms): without it the request is
+# rejected 400 and no indicator shows. On receipt Evolution sends ``composing`` immediately, waits
+# ``delay`` ms, then sends ``paused`` — and the HTTP response only returns AFTER those ``delay`` ms.
+# So ``delay`` must stay strictly below the read timeout, or the happy path read-times-out and is
+# misread as a transport failure (``False`` → the host keepalive stops). We take 4000 ms: it is
+# ``_TYPING_TIMEOUT_SECONDS * 1000`` (= 5000) minus a 1000 ms round-trip/handler margin, so a
+# healthy call returns around the 4 s mark, comfortably inside the 5 s read timeout. This makes the
+# indicator APPEAR for ~4 s per refresh; true CONTINUITY across the host's keepalive gap is a
+# separate tuning decision (see the module's send_typing docstring / the timing analysis).
+_TYPING_PRESENCE_DELAY_MS = 4000
+
 
 def _whatsapp_mention_digits(user_id: str) -> str:
     """The digit string WhatsApp @-mentions ``user_id`` by, or ``""`` when it cannot be mentioned.
@@ -388,9 +399,11 @@ class EvolutionChannel:
         retry (unlike :meth:`send`), a short timeout: it is ephemeral and best-effort, and a
         turn's keepalive refreshes it every few seconds. ``recording`` sends ``"recording"``
         instead — a voice note on its way. ``number`` is derived exactly as :meth:`send` does
-        (a hidden-phone ``@lid`` sender keeps its full JID). Any transport failure is swallowed
-        and reported as ``False`` (WARNING, the exception class only): a typing indicator must
-        never raise into the turn running behind it."""
+        (a hidden-phone ``@lid`` sender keeps its full JID). The ``delay`` (``_TYPING_PRESENCE_DELAY_MS``)
+        is REQUIRED by Evolution v2.3.7's schema — omitting it is rejected 400. A 4xx/5xx is logged
+        (``event=typing_failed status=<int>``, no body/number) and reported as ``False``; any
+        transport failure is swallowed and reported as ``False`` too (WARNING, the exception class
+        only): a typing indicator must never raise into the turn running behind it."""
         number = recipient if recipient.endswith("@lid") else recipient.split("@", 1)[0]
         presence = "recording" if recording else "composing"
         try:
@@ -399,8 +412,12 @@ class EvolutionChannel:
                 resp = await client.post(
                     f"{self._base}/chat/sendPresence/{self._instance}",
                     headers=self._headers(),
-                    json={"number": number, "presence": presence})
-            return resp.status_code < 400
+                    json={"number": number, "presence": presence,
+                          "delay": _TYPING_PRESENCE_DELAY_MS})
+            if resp.status_code >= 400:
+                logger.warning("channel=whatsapp event=typing_failed status=%d", resp.status_code)
+                return False
+            return True
         except httpx.HTTPError as exc:
             logger.warning("channel=whatsapp event=typing_failed error=%s", type(exc).__name__)
             return False

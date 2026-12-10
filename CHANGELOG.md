@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.23 — 2026-12-09
+
+### Fixed
+- **The WhatsApp "typing…" indicator now actually shows.** `EvolutionChannel.send_typing`
+  posted `/chat/sendPresence` with only `{number, presence}`, but the provider's `sendPresence`
+  schema requires a `delay` (ms); the request was rejected `400` and no indicator appeared. The
+  call now sends the required `delay` (`_TYPING_PRESENCE_DELAY_MS = 4000`), chosen to stay below
+  the read timeout (`_TYPING_TIMEOUT_SECONDS = 5.0`) with a round-trip margin so a healthy call
+  returns before it read-times-out.
+- **A rejected typing presence is no longer silent.** A `4xx`/`5xx` response was reported as
+  `False` with no log line (only a transport exception logged), so a host keepalive could stop
+  with no trace. `send_typing` now logs `event=typing_failed status=<int>` on any response
+  `>= 400` and returns `False`. The line carries only the integer status — never the body, the
+  number, or any third-party text. The existing transport-failure log (`error=<class>`) is
+  unchanged. See `LOGGING.md`.
+
 ## 0.1.22 — 2026-12-09
 
 ### Added
