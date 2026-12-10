@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.24 — 2026-12-10
+
+### Added
+- **The inbound-delivery dedup key now lives here: `dedup_key(tenant_id, channel, message_id, *,
+  sender="", variant="")`.** A provider re-delivers a webhook on a timeout or a non-2xx, so the
+  same logical message can arrive twice; `dedup_key` builds the stable string a host pairs with an
+  idempotency store (`cogno-sync`) to run the turn only once. It is pure string composition — no
+  state, no I/O, no clock. The key carries both `tenant_id` and `channel` (provider ids are unique
+  per provider, not globally), the `sender` (some providers number messages per chat, so two
+  contacts' first messages share an id), and an optional `variant` (a button tap can report the id
+  of the bot's own message, so taps on one card collide). An empty `message_id` returns `""` —
+  "not deduplicable", process it. **The key is persisted, so its byte-for-byte shape is a
+  compatibility contract**: `tests/unit/test_dedup.py` pins it with golden vectors, and a change
+  would read every in-flight delivery as new across a restart. Exported from the package root.
+
 ## 0.1.23 — 2026-12-09
 
 ### Fixed
