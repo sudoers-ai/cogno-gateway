@@ -55,6 +55,10 @@ async def test_telegram_typing_reports_false_on_non_2xx(fake_httpx):
 
 
 # ── Evolution (WhatsApp) ────────────────────────────────────────────────────
+# The provider's sendPresence schema (v2.3.7): required {number, presence, delay}, presence enum.
+_PRESENCE_ENUM = {"unavailable", "available", "composing", "recording", "paused"}
+
+
 @pytest.mark.asyncio
 async def test_evolution_typing_posts_send_presence(fake_httpx):
     ok = await EvolutionChannel(EVO).send_typing("5511999@s.whatsapp.net")
@@ -62,7 +66,36 @@ async def test_evolution_typing_posts_send_presence(fake_httpx):
     calls = [c for c in fake_httpx.calls if "sendPresence" in c["url"]]
     assert len(calls) == 1
     body = body_of(calls[0])
-    assert body == {"number": "5511999", "presence": "composing"}
+    # Pinned against the v2.3.7 schema: all three required fields, presence in the enum.
+    assert set(body) == {"number", "presence", "delay"}
+    assert body["number"] == "5511999"
+    assert body["presence"] == "composing"
+    assert body["presence"] in _PRESENCE_ENUM
+    # ``delay`` must be a positive int strictly below the read timeout, or a healthy call
+    # read-times-out and is misread as a transport failure (see _TYPING_PRESENCE_DELAY_MS).
+    from cogno_gateway.evolution import _TYPING_PRESENCE_DELAY_MS, _TYPING_TIMEOUT_SECONDS
+    assert body["delay"] == _TYPING_PRESENCE_DELAY_MS
+    assert isinstance(body["delay"], int) and body["delay"] > 0
+    assert body["delay"] < _TYPING_TIMEOUT_SECONDS * 1000
+
+
+@pytest.mark.asyncio
+async def test_evolution_typing_logs_status_on_4xx_and_returns_false(fake_httpx, caplog):
+    import logging
+
+    from tests.conftest import FakeResponse
+    fake_httpx.routes = {"sendPresence": FakeResponse(status=400)}
+    with caplog.at_level(logging.WARNING, logger="cogno_gateway.evolution"):
+        ok = await EvolutionChannel(EVO).send_typing("5511999@s.whatsapp.net")
+    assert ok is False
+    recs = [r for r in caplog.records if "typing_failed" in r.getMessage()]
+    assert len(recs) == 1
+    line = recs[0].getMessage()
+    assert "event=typing_failed" in line
+    assert "status=400" in line               # the int status, nothing else about the response
+    # No body, no number, no header secret in the line.
+    assert "5511999" not in line
+    assert "APIKEY" not in line
 
 
 @pytest.mark.asyncio
