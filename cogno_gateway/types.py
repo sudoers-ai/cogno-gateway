@@ -88,6 +88,44 @@ class PresenceEvent:
 
 
 @dataclass
+class OwnMessage:
+    """A message THIS WhatsApp account sent **from another device** — a phone, WhatsApp Web, or
+    any other tool linked as a device — never this library's own API send.
+
+    The split rests on one provider fact: Evolution links Baileys with ``emitOwnEvents: false``,
+    so a message the host sends through the API produces only a ``send.message`` event, which no
+    host subscribes. A ``messages.upsert`` with ``key.fromMe`` therefore always comes from a
+    HUMAN at another device — a team member answering on their phone — and never echoes the bot.
+
+    A SIBLING of :meth:`parse_inbound`, not a branch of it: ``parse_inbound`` keeps returning
+    ``None`` for ``fromMe`` (its test pinning that stays true), because an own message is not a
+    turn — it must not get a dedup claim, a reply or a place in history. Its only use to a host
+    is to learn that the team spoke in a conversation; a host that does not read it is a
+    supported state.
+
+    Only the kinds that mean "a person is answering here" are surfaced; the rest return ``None``
+    at the parser (a group, a status broadcast, a reaction, an edit/delete, a poll vote). The
+    ``source`` is the provider's own guess at the sending device by the id format — it is never a
+    decision, only a value a host may log.
+
+    ``timestamp`` is the send time as whole UNIX **seconds** (``messageTimestamp``), ``0`` when the
+    provider did not send it or it was unreadable. The unit matters: a host that ignores a reply
+    older than a few minutes relies on it, because Evolution re-delivers the messages that arrived
+    while the instance was disconnected when it reconnects — a reply from hours ago must not pause
+    the agent now. With ``0`` (unknown) a host falls back to the arrival time.
+    """
+
+    channel: str
+    sender: str                    # remoteJid — the conversation the team answered in
+    message_id: str
+    kind: "MessageKind"
+    text: str = ""
+    media: Optional["MediaRef"] = None
+    source: str = ""               # provider device guess (android/ios/web); log only, never read
+    timestamp: int = 0             # messageTimestamp, whole UNIX SECONDS; 0 = absent/unreadable
+
+
+@dataclass
 class MediaRef:
     """A reference to a media item — a provider file id or a URL. The bytes are
     fetched lazily via ``Channel.fetch_media`` (e.g. to hand audio to cogno-vox)."""

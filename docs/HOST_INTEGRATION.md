@@ -161,7 +161,10 @@ arrives with:
 
 The author comes ONLY from a phone JID: **a group message with no `key.participantAlt`, or one that
 is not a `@s.whatsapp.net` JID, is dropped** (there is no `@lid`→phone bridge to route it). `key.
-fromMe` still drops (the bot's own echo). `mentions_bot` is NOT set by the parser: a WhatsApp
+fromMe` still drops here — it is NOT the bot's own echo (Evolution links Baileys with
+`emitOwnEvents: false`, so an API send never returns as an event), but a message this account sent
+from another device, read by the sibling `parse_own_message` (since 0.1.25). `mentions_bot` is NOT
+set by the parser: a WhatsApp
 @mention names the bot by its own `@lid`, which the pure parser does not know, so it only EXPOSES
 the mentioned LIDs in `mentioned_ids` and the HOST decides the mention. **`reply_to_bot` is yours to
 decide from `reply_to_message_id`**: the parser is pure and does not know which ids are the bot's own

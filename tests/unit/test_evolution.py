@@ -11,6 +11,7 @@ from cogno_gateway import (
     MediaRef,
     MessageKind,
     OutboundMessage,
+    OwnMessage,
     Poll,
 )
 from tests.conftest import FakeResponse, body_of
@@ -233,6 +234,222 @@ def test_presence_ignores_groups_and_unreadable_shapes():
             "data": {"id": JID, "presences": {"a@s.whatsapp.net": {"lastKnownPresence": "composing"},
                                               "b@s.whatsapp.net": {"lastKnownPresence": "paused"}}}}
     assert ch.parse_presence(many) is None
+
+
+# ── parse_own_message (a fromMe messages.upsert, from another device) ──────────────
+
+def test_parse_own_message_reads_a_phone_reply():
+    """A fromMe text — a person answering from a phone — becomes an OwnMessage, while the inbound
+    door keeps refusing the very same payload (one message, one door)."""
+    ch = _ch()
+    payload = _upsert(
+        key={"remoteJid": JID, "fromMe": True, "id": "OWN1"},
+        message={"conversation": "I'll take it from here"},
+        messageType="conversation", source="android")
+    own = ch.parse_own_message(payload)
+    assert isinstance(own, OwnMessage)
+    assert own.channel == "whatsapp"
+    assert own.sender == JID
+    assert own.message_id == "OWN1"
+    assert own.kind is MessageKind.TEXT
+    assert own.text == "I'll take it from here"
+    assert own.source == "android"
+    # the inbound parser still drops fromMe (its pinned invariant), and the own-message door
+    # still refuses a non-fromMe message (that is parse_inbound's)
+    assert ch.parse_inbound(payload) is None
+    assert ch.parse_own_message(_upsert(
+        key={"remoteJid": JID, "fromMe": False, "id": "IN1"},
+        message={"conversation": "hi"}, messageType="conversation")) is None
+
+
+def test_parse_own_message_ignores_group_status_reaction_edit_vote():
+    """None of these say "a person is answering this 1:1": a group, a status broadcast, a
+    reaction, an edit/delete (protocolMessage) and a poll vote all return None."""
+    ch = _ch()
+    fm = {"fromMe": True, "id": "X"}
+    assert ch.parse_own_message(_upsert(
+        key={**fm, "remoteJid": "123@g.us"},
+        message={"conversation": "hi"}, messageType="conversation")) is None
+    assert ch.parse_own_message(_upsert(
+        key={**fm, "remoteJid": "status@broadcast"},
+        message={"conversation": "hi"}, messageType="conversation")) is None
+    assert ch.parse_own_message(_upsert(
+        key={**fm, "remoteJid": JID},
+        message={"reactionMessage": {"text": "👍", "key": {"id": "M1"}}},
+        messageType="reactionMessage")) is None
+    assert ch.parse_own_message(_upsert(
+        key={**fm, "remoteJid": JID},
+        message={"protocolMessage": {"type": "MESSAGE_EDIT"}},
+        messageType="protocolMessage")) is None
+    assert ch.parse_own_message(_upsert(
+        key={**fm, "remoteJid": JID},
+        message={"pollUpdateMessage": {"pollCreationMessageKey": {"id": "P1"}}},
+        messageType="pollUpdateMessage")) is None
+    assert ch.parse_own_message({"event": "presence.update"}) is None
+
+
+def test_parse_own_message_keeps_lid_chat():
+    """A 1:1 chat addressed by ``@lid`` is KEPT (it is not ``@g.us``): the host maps the lid to
+    the stored phone and decides key-matching itself; the pure parser does not resolve it."""
+    ch = _ch()
+    own = ch.parse_own_message(_upsert(
+        key={"remoteJid": "888888888888888@lid", "fromMe": True, "id": "L1"},
+        message={"extendedTextMessage": {"text": "on my way"}},
+        messageType="extendedTextMessage"))
+    assert own is not None
+    assert own.sender == "888888888888888@lid"
+    assert own.kind is MessageKind.TEXT
+    assert own.text == "on my way"
+
+
+def test_parse_own_message_media_and_other_content_surface():
+    """Media surfaces with its kind and a MediaRef; any other content a person can send — a
+    created poll included — surfaces as UNKNOWN, because it still means the team is active."""
+    ch = _ch()
+    img = ch.parse_own_message(_upsert(
+        key={"remoteJid": JID, "fromMe": True, "id": "IMG1"},
+        message={"imageMessage": {"caption": "the quote", "mimetype": "image/jpeg"}},
+        messageType="imageMessage"))
+    assert img.kind is MessageKind.IMAGE and img.text == "the quote"
+    assert img.media is not None and img.media.ref == "IMG1" and img.media.mime == "image/jpeg"
+    poll = ch.parse_own_message(_upsert(
+        key={"remoteJid": JID, "fromMe": True, "id": "PC1"},
+        message={"pollCreationMessage": {"name": "Pick one"}},
+        messageType="pollCreationMessage"))
+    assert poll is not None and poll.kind is MessageKind.UNKNOWN
+
+
+# synthetic jids — a customer, and this account's own number (note-to-self / envelope sender)
+_CUSTOMER = "5511888888888@s.whatsapp.net"
+_OWN_NUMBER = "5511777777777@s.whatsapp.net"
+
+
+@pytest.mark.parametrize("message, message_type", [
+    ({"conversation": "x"}, "conversation"),
+    ({"conversation": None}, "conversation"),
+    ({"conversation": 5}, "conversation"),
+    ({"extendedTextMessage": None}, "extendedTextMessage"),
+    ({"extendedTextMessage": "x"}, "extendedTextMessage"),
+    ({"imageMessage": "x"}, "imageMessage"),
+    ({"imageMessage": {"caption": None, "mimetype": 7}}, "imageMessage"),
+    ("x", "conversation"),
+    ({"conversation": "x"}, []),
+    ({"conversation": "x"}, {}),
+])
+def test_parse_own_message_never_raises_on_malformed(message, message_type):
+    """A re-delivered webhook with a shapeless body must never raise — the provider retries a 5xx,
+    so a parse that threw would be re-posted up to ten times. Every field is read defensively: the
+    result is None or an OwnMessage whose string fields are strings, never an exception and never a
+    non-string ``text``/``mime``/``url``."""
+    ch = _ch()
+    # a shapeless envelope itself (not just its message body) must also come back None, never raise
+    assert ch.parse_own_message(None) is None
+    assert ch.parse_own_message([]) is None
+    assert ch.parse_own_message({"event": "messages.upsert", "data": []}) is None
+    assert ch.parse_own_message(_upsert(key="x")) is None
+    own = ch.parse_own_message(_upsert(
+        key={"remoteJid": _CUSTOMER, "fromMe": True, "id": "M"},
+        message=message, messageType=message_type))  # must not raise
+    if own is not None:
+        assert isinstance(own.text, str)
+        assert own.media is None or (isinstance(own.media.mime, str)
+                                     and isinstance(own.media.url, str))
+
+
+@pytest.mark.parametrize("mtype, kind", [
+    ("imageMessage", MessageKind.IMAGE),
+    ("audioMessage", MessageKind.AUDIO),
+    ("videoMessage", MessageKind.VIDEO),
+    ("documentMessage", MessageKind.DOCUMENT),
+    ("stickerMessage", MessageKind.STICKER),
+])
+def test_parse_own_message_reads_every_media_kind(mtype, kind):
+    """Every media kind a person can send from a phone surfaces with its MessageKind and a MediaRef
+    keyed by the message id. Audio carries the real voice-note shape (``ptt`` + opus)."""
+    ch = _ch()
+    sub = ({"ptt": True, "mimetype": "audio/ogg; codecs=opus", "url": "https://x/a.enc"}
+           if mtype == "audioMessage"
+           else {"caption": "look", "mimetype": "application/octet-stream", "url": "https://x/f"})
+    own = ch.parse_own_message(_upsert(
+        key={"remoteJid": _CUSTOMER, "fromMe": True, "id": "MED1"},
+        message={mtype: sub}, messageType=mtype))
+    assert own is not None and own.kind is kind
+    assert own.media is not None and own.media.ref == "MED1"
+    assert own.media.mime == sub["mimetype"]
+
+
+def test_parse_own_message_same_key_as_inbound_real_shape():
+    """The real 2.3.7 shape: the own-message door reads the SAME conversation key the inbound door
+    reads for that person, and refuses a note-to-self, a broadcast list and a channel."""
+    ch = _ch()
+    inbound = {"event": "messages.upsert", "sender": _OWN_NUMBER, "instance": "inst1",
+               "data": {"key": {"remoteJid": _CUSTOMER, "fromMe": False, "id": "IN9",
+                                "remoteJidAlt": _CUSTOMER, "addressingMode": "pn"},
+                        "pushName": "Customer", "status": "DELIVERY_ACK",
+                        "messageType": "conversation", "source": "android",
+                        "messageTimestamp": 1700000000,
+                        "message": {"conversation": "is it in stock?"}}}
+    own_payload = {"event": "messages.upsert", "sender": _OWN_NUMBER, "instance": "inst1",
+                   "data": {"key": {"remoteJid": _CUSTOMER, "fromMe": True, "id": "OWN9",
+                                    "remoteJidAlt": _CUSTOMER, "addressingMode": "pn"},
+                            "pushName": "You", "status": "SERVER_ACK",
+                            "messageType": "conversation", "source": "android",
+                            "messageTimestamp": 1700000123,
+                            "message": {"conversation": "yes, two left"}}}
+    inb = ch.parse_inbound(inbound)
+    own = ch.parse_own_message(own_payload)
+    assert inb is not None and own is not None
+    assert own.sender == inb.sender == _CUSTOMER   # same conversation key through both doors
+    assert own.text == "yes, two left"
+    # a note to self: the conversation IS the envelope's own number
+    note = {"event": "messages.upsert", "sender": _OWN_NUMBER,
+            "data": {"key": {"remoteJid": _OWN_NUMBER, "fromMe": True, "id": "N1"},
+                     "messageType": "conversation", "message": {"conversation": "todo"}}}
+    assert ch.parse_own_message(note) is None
+    # a broadcast list, a channel, and a jid with no routable server are not a 1:1 a person answered
+    for jid in ("123@broadcast", "abc@newsletter", "no-server-jid"):
+        assert ch.parse_own_message(_upsert(
+            key={"remoteJid": jid, "fromMe": True, "id": "B1"},
+            message={"conversation": "hi"}, messageType="conversation")) is None
+
+
+def test_parse_own_message_bare_context_type_is_none():
+    """A messageType with nothing a person "said" — empty, or the literal "unknown" (a
+    messageContextInfo-only upsert) — is None, not a pause. A created poll (a real content type)
+    still surfaces as UNKNOWN, because the team is active."""
+    ch = _ch()
+    for mtype in ("", "unknown"):
+        assert ch.parse_own_message(_upsert(
+            key={"remoteJid": _CUSTOMER, "fromMe": True, "id": "U1"},
+            message={"messageContextInfo": {}}, messageType=mtype)) is None
+    poll = ch.parse_own_message(_upsert(
+        key={"remoteJid": _CUSTOMER, "fromMe": True, "id": "PC9"},
+        message={"pollCreationMessage": {"name": "Pick"}}, messageType="pollCreationMessage"))
+    assert poll is not None and poll.kind is MessageKind.UNKNOWN
+
+
+def test_parse_own_message_carries_the_message_timestamp():
+    """messageTimestamp rides on OwnMessage as whole UNIX seconds (0 when absent or unreadable), so
+    a host can ignore an old reply the provider re-delivers on reconnect and otherwise fall back to
+    the arrival time."""
+    ch = _ch()
+
+    def own(**extra):
+        return ch.parse_own_message(_upsert(
+            key={"remoteJid": _CUSTOMER, "fromMe": True, "id": "T1"},
+            message={"conversation": "hi"}, messageType="conversation", **extra))
+
+    assert own(messageTimestamp=1700000000).timestamp == 1700000000   # int seconds, verbatim
+    assert own(messageTimestamp="1700000000").timestamp == 1700000000  # numeric string
+    assert own(messageTimestamp=None).timestamp == 0                   # present but null
+    assert own(messageTimestamp="nope").timestamp == 0                 # unreadable
+    assert own().timestamp == 0                                        # absent field entirely
+    assert own(messageTimestamp=-5).timestamp == 0                     # negative int
+    assert own(messageTimestamp=True).timestamp == 0                   # a bool is not a time
+    assert own(messageTimestamp={"low": 1700000000, "high": 0,
+                                 "unsigned": False}).timestamp == 0    # a Long object, not a number
+    assert own(messageTimestamp=float("inf")).timestamp == 0           # non-finite float
+    assert own(messageTimestamp="²").timestamp == 0                    # digit but not decimal
 
 
 def test_only_evolution_advertises_presence():

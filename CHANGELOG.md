@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.25 — 2026-12-15
+
+### Added
+- **`EvolutionChannel.parse_own_message(payload) -> Optional[OwnMessage]`**, the sibling of
+  `parse_inbound` for a `messages.upsert` with `key.fromMe`. Evolution links Baileys with
+  `emitOwnEvents: false`, so the library's own API sends never echo back as events — a `fromMe`
+  upsert therefore always comes from a person at another device (a phone, WhatsApp Web, a linked
+  tool), never from this library. `parse_inbound` keeps returning `None` for `fromMe` (its pinned
+  test stays true); this new door reads exactly what that one refuses, and surfaces only the kinds
+  that mean a person is answering a 1:1 conversation. It returns `None` for a group, a status
+  broadcast, a reaction, an edit/delete (`protocolMessage`) and a poll vote; a `@lid` 1:1 chat is
+  kept for the host to resolve. The new `OwnMessage` type carries the conversation (`sender`), the
+  `message_id`, the `kind`, the `text`/`media`, and a `source` (the provider's device guess by id
+  format) that exists for a host to log and is never a decision. Both are exported from the package
+  root. The parser is pure and silent (no log, no I/O, no clock).
+- **`OwnMessage.timestamp`** — the send time as whole UNIX **seconds** (`messageTimestamp`), `0`
+  when the provider did not send it or it was unreadable. Additive and defaulted. The unit lets a
+  host ignore an old reply the provider re-delivers on reconnect (Evolution hands back the
+  messages that arrived while the instance was disconnected) and fall back to the arrival time when
+  it is `0`.
+
+### Fixed (within 0.1.25, before release)
+- **`parse_own_message` never raises on a malformed `fromMe` upsert.** Every field is read
+  defensively (`payload`, `data`, `key`, `message` and the media sub-object are type-checked, and
+  the string fields read through a helper), so a shapeless re-delivered webhook yields `None` or an
+  `OwnMessage` with string fields, never an exception — the provider re-posts a `5xx` up to ten
+  times.
+- **`parse_own_message` returns `None` for chats that are not a 1:1 a person answered.** Only a
+  chat addressed by `@s.whatsapp.net` or `@lid` is kept; a broadcast list (`@broadcast`), a channel
+  (`@newsletter`), a jid with no routable server, and a **note to self** (the chat equals the
+  account's own number carried in the envelope `sender`) now return `None`.
+- **An empty or `"unknown"` `messageType`** (a `messageContextInfo`-only upsert, with nothing a
+  person said) returns `None` rather than surfacing as `UNKNOWN`. Other real content a person can
+  send — a created poll included — still surfaces as `UNKNOWN`.
+- **`messageTimestamp` reading never raises on a hostile value.** A non-finite float
+  (`Infinity`/`NaN`) and a digit-but-not-decimal string (e.g. a superscript `"²"`) used to throw
+  from `int(...)`; both now read as `0` ("no time given"), keeping the no-raise guarantee above.
+
 ## 0.1.24 — 2026-12-10
 
 ### Added
