@@ -115,7 +115,11 @@ veja `cogno/core/logging.py` no host como referência.
 - **WARNING em `event=ip_family_unavailable`** — o httpx deixou de expor o sítio onde a queda de
   família se instala. O envio continua a funcionar (sem a queda); a linha existe porque uma
   protecção que desaparece em silêncio é pior do que não a ter.
-- Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request).
+- Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request). Isto inclui o
+  `parse_own_message` (a irmã de `parse_inbound` que lê uma mensagem `fromMe` vinda de outro
+  aparelho): é um parser puro e **não emite log nenhum**. O `OwnMessage.source` — o palpite do
+  provedor sobre o aparelho que enviou, pelo formato do id — existe só para o host registar; a
+  lib nunca decide por ele.
 - O **payload bruto** do webhook vai em **DEBUG** (dev-only) e a **`apikey` da
   Evolution é redigida mesmo em DEBUG** — secret ≠ conteúdo de usuário; vazar
   credencial em log de dev ainda é inaceitável.

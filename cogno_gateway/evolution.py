@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hmac
 import logging
+import math
 from typing import Mapping, Optional
 
 import httpx
@@ -36,6 +37,7 @@ from cogno_gateway.types import (
     Mention,
     MessageKind,
     OutboundMessage,
+    OwnMessage,
     PollVote,
     PresenceEvent,
     Reaction,
@@ -67,6 +69,36 @@ _TYPING_TIMEOUT_SECONDS = 5.0
 # indicator APPEAR for ~4 s per refresh; true CONTINUITY across the host's keepalive gap is a
 # separate tuning decision (see the module's send_typing docstring / the timing analysis).
 _TYPING_PRESENCE_DELAY_MS = 4000
+
+
+def _str(value: object) -> str:
+    """A string field read defensively: the value when it is a ``str``, else ``""``. A malformed
+    payload (a number, ``null``, a list, a dict) never becomes a non-string ``text``/``mime``/… and
+    never raises — the provider re-delivers a webhook that answers ``5xx``, so a parse must not
+    throw on a shape it did not expect."""
+    return value if isinstance(value, str) else ""
+
+
+def _jid_user(jid: str) -> str:
+    """The user part of a JID — the digits before ``@``, with any ``:device`` suffix dropped — so a
+    chat can be compared with the account's own number regardless of the device marker."""
+    return jid.split("@", 1)[0].split(":", 1)[0]
+
+
+def _epoch_seconds(value: object) -> int:
+    """``messageTimestamp`` as whole UNIX **seconds**, or ``0`` when absent or unreadable. Baileys
+    reports the send time in seconds (not milliseconds); the provider may send it as an int or a
+    numeric string. A ``bool``, a float's fraction, a non-numeric string, a list or ``null`` is
+    ``0`` (unknown) — by this field's contract ``0`` means "no time given", never the epoch."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if value >= 0 else 0
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value >= 0 else 0
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value.strip())
+    return 0
 
 
 def _whatsapp_mention_digits(user_id: str) -> str:
@@ -160,6 +192,74 @@ class EvolutionChannel:
         if not state:
             return None
         return PresenceEvent(channel=self.name, sender=sender, state=state)
+
+    # ── parse own message (Evolution 'messages.upsert' with key.fromMe) ──
+    def parse_own_message(self, payload: dict) -> Optional[OwnMessage]:
+        """A ``fromMe`` ``messages.upsert`` → :class:`OwnMessage`, else ``None``.
+
+        A SIBLING of :meth:`parse_inbound`, which keeps dropping ``fromMe`` (``return None``
+        below, with its pinned test). This door reads exactly the message ``parse_inbound``
+        refuses — a message THIS account sent from another device — and surfaces only the kinds
+        that mean a person is answering in a 1:1 conversation. See :class:`OwnMessage`.
+
+        Returns ``None`` for everything that does NOT say "the team is answering here": a
+        non-``fromMe`` message (that is ``parse_inbound``'s), a group (``@g.us``), a status
+        broadcast, a broadcast list (``@broadcast``), a channel (``@newsletter``) or any jid with no
+        routable server, a reaction, an edit or delete (``protocolMessage``), a poll vote
+        (``pollUpdateMessage``), a note to self (the chat IS the account's own number), and an
+        upsert with nothing a person "said" (an empty or ``"unknown"`` ``messageType``, i.e. a
+        ``messageContextInfo``-only payload). Only a chat addressed by ``@s.whatsapp.net`` or
+        ``@lid`` survives; a ``@lid`` 1:1 chat is KEPT — the host maps the lid to the stored phone
+        and decides from there; the pure parser does not resolve it.
+
+        Every field is read defensively (a re-delivered malformed webhook must never raise, or the
+        provider re-posts the ``5xx`` up to ten times). The text and media are read the same way
+        :meth:`parse_inbound` reads them; any other real content — a created poll included —
+        surfaces as :attr:`MessageKind.UNKNOWN`, which still means the team is active.
+        """
+        if not isinstance(payload, dict) or payload.get("event") != "messages.upsert":
+            return None
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return None
+        key = data.get("key")
+        if not isinstance(key, dict) or key.get("fromMe") is not True:
+            return None  # a message from the other side — that is parse_inbound's door
+        sender = key.get("remoteJid")
+        if not isinstance(sender, str) or not sender.endswith(("@s.whatsapp.net", "@lid")):
+            return None  # not a 1:1 person chat: group, status, broadcast list, channel, no server
+        own = payload.get("sender")  # the envelope carries this account's own number
+        if isinstance(own, str) and own and _jid_user(sender) == _jid_user(own):
+            return None  # a note to self: the conversation IS the account's own number
+        msg = data.get("message")
+        msg = msg if isinstance(msg, dict) else {}
+        if "reactionMessage" in msg or "pollUpdateMessage" in msg or "protocolMessage" in msg:
+            return None  # a reaction, a poll vote, or an edit/delete — none of them pause
+        message_id = _str(key.get("id"))
+        source = _str(data.get("source"))
+        msg_type = _str(data.get("messageType"))
+        timestamp = _epoch_seconds(data.get("messageTimestamp"))
+
+        def mk(kind: MessageKind, *, text: str = "",
+               media: Optional[MediaRef] = None) -> OwnMessage:
+            return OwnMessage(channel=self.name, sender=sender, message_id=message_id,
+                              kind=kind, text=text, media=media, source=source,
+                              timestamp=timestamp)
+
+        if msg_type == "conversation":
+            return mk(MessageKind.TEXT, text=_str(msg.get("conversation")))
+        if msg_type == "extendedTextMessage":
+            ext = msg.get("extendedTextMessage")
+            return mk(MessageKind.TEXT, text=_str(ext.get("text")) if isinstance(ext, dict) else "")
+        if msg_type in _MEDIA_TYPES:
+            sub = msg.get(msg_type)
+            sub = sub if isinstance(sub, dict) else {}
+            return mk(_MEDIA_TYPES[msg_type], text=_str(sub.get("caption")),
+                      media=MediaRef(ref=message_id, mime=_str(sub.get("mimetype")),
+                                     url=_str(sub.get("url"))))
+        if msg_type in ("", "unknown"):
+            return None  # nothing a person "said" (a messageContextInfo-only upsert)
+        return mk(MessageKind.UNKNOWN)
 
     # ── parse inbound (Evolution 'messages.upsert') ───────────────────
     def parse_inbound(self, payload: dict) -> Optional[InboundMessage]:
