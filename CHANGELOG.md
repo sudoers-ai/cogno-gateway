@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.26 — 2026-12-15
+
+### Added
+- **`Reaction.author`** — the author key a reaction repeats to react inside a **group**. A WhatsApp
+  group reaction key must carry the author of the message being reacted to
+  (Evolution/Baileys `key.participant`); a 1:1 reaction and every other channel do not. The field
+  is additive and defaulted (`""`), so an existing `Reaction` constructs and compares as before
+  (its repr/asdict gains `author=''`), and `EvolutionChannel.send` adds `key.participant` to the `sendReaction` body
+  **only** when the host filled it. Without it a room reaction names no one and Baileys cannot match
+  the message to react to.
+- **`InboundMessage.author_raw`** — the author's address EXACTLY as the message carried it
+  (Evolution `key.participant`, usually `<lid>@lid`). A reaction/quote key must repeat the original
+  message's key as it arrived, so this is the value a host passes to `Reaction.author`. It does NOT
+  route and is NEVER an identity (that is `author`, the phone JID) nor a log value. Additive,
+  defaulted (`""`), reserved like the other group fields (hidden from `repr` at its default).
+
 ## 0.1.25 — 2026-12-15
 
 ### Added
