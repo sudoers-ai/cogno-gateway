@@ -144,6 +144,13 @@ class Reaction:
 
     emoji: str
     target_message_id: str
+    author: str = ""
+    #   the member who WROTE the message being reacted to, needed only to react in a GROUP: a
+    #   WhatsApp group reaction key carries the author (Evolution/Baileys `key.participant`), while
+    #   a 1:1 reaction and every other channel's do not. Additive and defaulted: ``""`` is the 1:1
+    #   case and is sent for no channel but WhatsApp-in-a-group, so an existing reaction constructs
+    #   and compares as before (its repr gains ``author=''``). Pass the raw ``key.participant``
+    #   (``InboundMessage.author_raw``), with ``author`` as the fallback.
 
 
 @dataclass(frozen=True)
@@ -332,8 +339,15 @@ class InboundMessage:
     #   where a reply goes: the group JID (`…@g.us`) or the negative Telegram chat id.
     #   "" = the sender's own 1:1 chat, i.e. reply to ``sender`` as today.
     author: str = field(default="", kw_only=True)
-    #   the member who wrote it (Evolution `key.participant`, Telegram `from.id`).
+    #   the member who wrote it (Evolution `key.participantAlt` — the PHONE JID; Telegram `from.id`).
     #   "" = the sender is the author, which is always true of a 1:1 message.
+    author_raw: str = field(default="", kw_only=True)
+    #   the author's address EXACTLY as the message carried it (Evolution `key.participant`, usually
+    #   `<lid>@lid`). It is for QUOTING or REACTING — a reaction/quote key must repeat the original
+    #   message's key as it arrived — and for NOTHING else: it is never an identity (it does not
+    #   route; the identity is `author`) and never a log value. "" when the provider did not send it
+    #   or on a channel without the concept. Reserved like the other group fields (hidden from
+    #   `repr` at its default, see `_GROUP_FIELDS`).
     mentions_bot: bool = field(default=False, kw_only=True)
     #   the text @-mentions this bot. Meaningful only with ``conversation_id`` set. Telegram fills
     #   it at parse (it knows its own ``@handle``); Evolution cannot — a WhatsApp mention is by the
@@ -389,11 +403,12 @@ class InboundMessage:
 # ``reply_to_message_id`` joined in 0.1.9 (the quoted id a host reads to decide ``reply_to_bot``)
 # and ``mentioned_ids`` in 0.1.10 (the LIDs a host reads to decide ``mentions_bot``); ``poll_vote``
 # in 0.1.14 (a vote on a poll this bot sent, set on a ``POLL_VOTE`` message only — not a group
-# field, but reserved under the same rule). Each is additive and default on every ordinary message
-# (``()`` for ``mentioned_ids``, ``None`` for ``poll_vote``), so hiding it at its default keeps
-# that message's repr byte for byte as before the field existed.
-_GROUP_FIELDS = ("conversation_id", "author", "mentions_bot", "mentioned_ids", "reply_to_bot",
-                 "reply_to_message_id", "author_is_bot", "membership", "poll_vote")
+# field, but reserved under the same rule); ``author_raw`` in 0.1.26 (the raw ``key.participant``
+# for quoting/reacting). Each is additive and default on every ordinary message (``()`` for
+# ``mentioned_ids``, ``None`` for ``poll_vote``), so hiding it at its default keeps that message's
+# repr byte for byte as before the field existed.
+_GROUP_FIELDS = ("conversation_id", "author", "author_raw", "mentions_bot", "mentioned_ids",
+                 "reply_to_bot", "reply_to_message_id", "author_is_bot", "membership", "poll_vote")
 
 
 @dataclass(frozen=True)

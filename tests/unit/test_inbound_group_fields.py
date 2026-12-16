@@ -49,11 +49,11 @@ from cogno_gateway import (
 # under the same rule — additive, default on every ordinary 1:1 message (``()`` for
 # ``mentioned_ids``, ``None`` for ``poll_vote``), hidden from ``repr`` at their default and excluded
 # from the asdict digest below, so the corpus digests still hold unchanged.
-GROUP_FIELDS = ("conversation_id", "author", "mentions_bot", "mentioned_ids", "reply_to_bot",
-                "reply_to_message_id", "author_is_bot", "membership", "poll_vote")
-DEFAULTS = {"conversation_id": "", "author": "", "mentions_bot": False, "mentioned_ids": (),
-            "reply_to_bot": False, "reply_to_message_id": "", "author_is_bot": False,
-            "membership": None, "poll_vote": None}
+GROUP_FIELDS = ("conversation_id", "author", "author_raw", "mentions_bot", "mentioned_ids",
+                "reply_to_bot", "reply_to_message_id", "author_is_bot", "membership", "poll_vote")
+DEFAULTS = {"conversation_id": "", "author": "", "author_raw": "", "mentions_bot": False,
+            "mentioned_ids": (), "reply_to_bot": False, "reply_to_message_id": "",
+            "author_is_bot": False, "membership": None, "poll_vote": None}
 
 # The fields as they were, in order — the positional shape a caller may rely on.
 OLD_FIELDS = ("channel", "sender", "sender_user_id", "kind", "message_id", "text", "media",
@@ -159,11 +159,14 @@ def _asdict_without_group_fields(msg: InboundMessage) -> str:
 
 
 # Taken on 3ff003b — `repr(msg)` and `asdict(msg)` (JSON, sorted keys) of each parsed message.
+# The four `*_reaction` labels were re-taken when `Reaction` gained the additive, defaulted
+# `author` field (0.1.26): a reaction-bearing message now carries `author=''` in its repr/asdict.
+# Every other label is untouched, which is the proof the field reached only the Reaction.
 _BASE_REPR: "dict[str, str]" = {
     "cloud_image": "8735fb1a4e462577",
     "cloud_interactive": "58af597423c9333f",
     "cloud_location": "22c06f66e47082eb",
-    "cloud_reaction": "80767f1d30ad65bf",
+    "cloud_reaction": "be7e04b1a0f77688",
     "cloud_template_button": "ea4aad717603ffa7",
     "cloud_text": "07c3d8d33e28dccf",
     "cloud_text_bsuid": "a76d8aa14ae9a4f8",
@@ -174,24 +177,24 @@ _BASE_REPR: "dict[str, str]" = {
     "evo_image": "29561b56c8fad5ce",
     "evo_lid": "2754404df8519f85",
     "evo_list": "f0b61c455b69f231",
-    "evo_reaction": "48b39d20a7ef90d4",
+    "evo_reaction": "779a24e8c1d1df4c",
     "evo_unknown": "37d5add39065425f",
     "tg_callback": "232b47bae7a25a12",
     "tg_document": "0c5aaeaee7020769",
     "tg_photo": "feb543c1f1ef335d",
-    "tg_reaction": "8773339834ce44b8",
+    "tg_reaction": "f9d1a3e717182ddd",
     "tg_sticker": "3a6f3bf5cf0691dc",
     "tg_text_reply": "98c5150fbc28035d",
     "tg_voice": "9c244061ad2bfc61",
     "web_media": "ba0d5b0e9c6f3113",
-    "web_reaction": "b377911cdc188f77",
+    "web_reaction": "0058d32413fb3c5b",
     "web_text": "477b5fff1816a794",
 }
 _BASE_ASDICT: "dict[str, str]" = {
     "cloud_image": "18db2e118fb6ed3b",
     "cloud_interactive": "5cc1c479fa271ec8",
     "cloud_location": "fbecf0169455e1cf",
-    "cloud_reaction": "07ed81fbf7df0a1f",
+    "cloud_reaction": "9dfbb7c32720e1e8",
     "cloud_template_button": "5cec58a0685b1e0b",
     "cloud_text": "535e2b605c14c62b",
     "cloud_text_bsuid": "70612a6eed1113e5",
@@ -202,17 +205,17 @@ _BASE_ASDICT: "dict[str, str]" = {
     "evo_image": "358d6ace19d7c1e6",
     "evo_lid": "cd8f127d62ae55a5",
     "evo_list": "3d77ef34412a3a63",
-    "evo_reaction": "f437879b2c6360f9",
+    "evo_reaction": "542864189c180773",
     "evo_unknown": "a05e36b417d19a47",
     "tg_callback": "7eff2c5be68c91dc",
     "tg_document": "7cbbef768fc447ee",
     "tg_photo": "2ef8b2013eb99994",
-    "tg_reaction": "b3b83b5bfb45616a",
+    "tg_reaction": "87305f6830be1cab",
     "tg_sticker": "5a8922e97116fc18",
     "tg_text_reply": "01e1f0d6580d2103",
     "tg_voice": "b519bc769b30ff34",
     "web_media": "398b9e714a91fb3b",
-    "web_reaction": "00bb98d49caa78d5",
+    "web_reaction": "4cf56a5bde43dc9a",
     "web_text": "0eb2e970a8eac8da",
 }
 
@@ -456,6 +459,7 @@ def test_a_cloud_group_id_that_names_no_group_stays_a_1to1_message_byte_for_byte
     assert d.pop("reply_to_message_id") == ""
     assert d.pop("mentioned_ids") == ()
     assert d.pop("poll_vote") is None
+    assert d.pop("author_raw") == ""        # 0.1.26, at its default (hidden from repr too)
     as_json = json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
     assert (_digest(repr(msg)), _digest(as_json)) == _CLOUD_CONTROL_BASE[label]
     assert (msg.sender, msg.text) == ("5511900000002", "oi")

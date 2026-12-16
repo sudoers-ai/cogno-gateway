@@ -502,6 +502,34 @@ async def test_send_reaction_failure_is_reported(fake_httpx):
     assert res.ok is False and "500" in res.error
 
 
+async def test_a_private_reaction_sends_no_participant(fake_httpx):
+    """A 1:1 reaction leaves ``author`` at its default, so the body carries no ``participant`` —
+    byte for byte the request of before the field existed."""
+    from cogno_gateway import Reaction
+    fake_httpx.routes = {"/sendReaction/": FakeResponse({"key": {"id": "OUT"}})}
+    await _ch().send("5511@s.whatsapp.net",
+                     OutboundMessage(reaction=Reaction("👍", "MSG1")))
+    call = [c for c in fake_httpx.calls if "sendReaction" in c["url"]][0]
+    assert body_of(call) == {"key": {"remoteJid": "5511@s.whatsapp.net", "fromMe": False,
+                                     "id": "MSG1"}, "reaction": "👍"}
+
+
+async def test_a_group_reaction_carries_the_author_as_participant(fake_httpx):
+    """In a group the key gains ``participant`` (the author JID), so Baileys can match the message
+    to react to; the recipient is the group JID."""
+    from cogno_gateway import Reaction
+    fake_httpx.routes = {"/sendReaction/": FakeResponse({"key": {"id": "OUT"}})}
+    group = "120363000000000001@g.us"
+    await _ch().send(group,
+                     OutboundMessage(reaction=Reaction("👍", "MSG1",
+                                                        author="5511900000001@s.whatsapp.net")))
+    call = [c for c in fake_httpx.calls if "sendReaction" in c["url"]][0]
+    assert body_of(call) == {
+        "key": {"remoteJid": group, "fromMe": False, "id": "MSG1",
+                "participant": "5511900000001@s.whatsapp.net"},
+        "reaction": "👍"}
+
+
 async def test_send_media_failure_is_reported(fake_httpx):
     fake_httpx.routes = {"/sendMedia/": FakeResponse(status=500)}
     res = await _ch().send("5511@s.whatsapp.net",

@@ -275,6 +275,7 @@ class EvolutionChannel:
             return None  # groups OFF (the default): drop at parse, exactly as before 0.1.x
         group_conversation_id = ""
         group_author = ""
+        group_author_raw = ""
         reply_to_message_id = ""
         group_mentioned_ids: tuple[str, ...] = ()
         if is_group:
@@ -288,6 +289,11 @@ class EvolutionChannel:
             if not participant_alt.endswith("@s.whatsapp.net"):
                 return None
             group_author = participant_alt
+            # The RAW participant exactly as it arrived (`<lid>@lid` under addressingMode="lid").
+            # It does NOT route and is never the identity — that is `author` (the phone JID above) —
+            # but a reaction/quote key must repeat the original message's key as it came, so expose
+            # it for that single use (`author_raw`).
+            group_author_raw = str(key.get("participant", "") or "")
             # Invariant (b): a group message ALWAYS leaves with `conversation_id` set (== sender ==
             # the room), so a host can never read it as a 1:1 and answer the room as a person.
             group_conversation_id = sender
@@ -317,6 +323,7 @@ class EvolutionChannel:
                                   message_id=message_id, text=text, media=media,
                                   reaction=reaction, selection=selection, raw=data,
                                   conversation_id=group_conversation_id, author=group_author,
+                                  author_raw=group_author_raw,
                                   reply_to_message_id=reply_to_message_id,
                                   mentioned_ids=group_mentioned_ids, poll_vote=poll_vote)
 
@@ -569,12 +576,20 @@ class EvolutionChannel:
         async with build_async_client(self._cfg) as client:
             try:
                 if message.reaction:
+                    # In a GROUP the reaction key needs the author (`participant`) — Baileys matches
+                    # the message to react to by the whole key, and a room key without it names no
+                    # one. It rides ONLY when the host filled it (a WhatsApp group); a 1:1 reaction
+                    # and every other channel leave it empty, so the body is byte-for-byte the one
+                    # of before. The schema takes the extra key (no `additionalProperties: false`),
+                    # and `reactionMessage` passes the whole key straight to Baileys.
+                    key: dict = {"remoteJid": recipient, "fromMe": False,
+                                 "id": message.reaction.target_message_id}
+                    if message.reaction.author:
+                        key["participant"] = message.reaction.author
                     resp = await self._post(client,
                         f"{self._base}/message/sendReaction/{self._instance}",
                         headers=self._headers(),
-                        json={"key": {"remoteJid": recipient, "fromMe": False,
-                                      "id": message.reaction.target_message_id},
-                              "reaction": message.reaction.emoji})
+                        json={"key": key, "reaction": message.reaction.emoji})
                 if message.poll is not None:
                     # A poll is EXCLUSIVE of the list/buttons bodies below. The text (if any)
                     # goes FIRST, exactly as a plain reply does, then the poll itself. The

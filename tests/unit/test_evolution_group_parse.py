@@ -106,8 +106,20 @@ def test_on_the_author_is_the_phone_bridge_not_the_lid():
     assert isinstance(msg, InboundMessage)
     assert msg.author == AUTHOR_PHONE            # participantAlt, never key.participant (the @lid)
     assert AUTHOR_LID not in (msg.author, msg.conversation_id)
+    # the RAW participant is exposed verbatim (for reacting/quoting only), the @lid as it arrived
+    assert msg.author_raw == AUTHOR_LID
     assert msg.kind == MessageKind.TEXT and msg.text == "Mensagem simples no grupo."
     assert msg.author_is_bot is False and msg.mentions_bot is False and msg.reply_to_bot is False
+
+
+def test_on_a_missing_raw_participant_leaves_author_raw_empty():
+    """`key.participant` absent → `author_raw` stays "" (the author still comes from participantAlt);
+    the reaction then falls back to the phone JID on the host."""
+    rec = _upsert({"key": {"id": "NOPART", "fromMe": False, "remoteJid": ROOM,
+                           "addressingMode": "lid", "participantAlt": AUTHOR_PHONE},
+                   "messageType": "conversation", "message": {"conversation": "oi"}})
+    msg = EvolutionChannel(_cfg(True)).parse_inbound(rec)
+    assert isinstance(msg, InboundMessage) and msg.author == AUTHOR_PHONE and msg.author_raw == ""
 
 
 @pytest.mark.parametrize("participant_alt", ["200000000000002@lid", "", "5511900000001@g.us",

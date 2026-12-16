@@ -196,6 +196,9 @@ await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/
 await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/chart.png",  # visible image
                                                                mime="image/png")]))
 await channel.send(msg.sender, OutboundMessage(reaction=Reaction("👍", msg.message_id)))
+await channel.send(msg.conversation_id,                                        # react in a GROUP
+    OutboundMessage(reaction=Reaction("👍", msg.message_id,
+                                      author=msg.author_raw or msg.author)))
 
 from cogno_gateway import Button                                                # quick-reply buttons
 await channel.send(msg.sender, OutboundMessage(text="Confirmar agendamento?",
@@ -206,6 +209,17 @@ A `MediaRef` whose `mime` is in `cogno_gateway.IMAGE_MIMES` (`image/jpeg`, `imag
 a **visible image** on every channel (Telegram `sendPhoto`, WhatsApp `sendMedia` with
 `mediatype: image`, Cloud API `type: image`); any other MIME — WebP included — or none goes as a
 document attachment, as before.
+
+**Reacting in a group (0.1.26).** A 1:1 reaction needs only `emoji` + `target_message_id`. A
+**group** reaction needs the author of the message being reacted to: pass it as `Reaction.author`,
+and the Evolution adapter adds it to the `sendReaction` key as `participant` (Telegram's reaction
+ignores it — a chat id is enough there). Send it to the room (`msg.conversation_id`), not the
+member. The value to pass is **`msg.author_raw`** — the raw `key.participant` exactly as the
+message arrived (usually `<lid>@lid`), because a reaction key must repeat the original message's
+key as it came — with `msg.author` (the phone JID from `key.participantAlt`) as a fallback when the
+raw one is absent. `author_raw` is for reacting/quoting only, never an identity and never a log
+value. `author=""` sends no `participant`, so a 1:1 reaction is byte-for-byte the request of
+before.
 
 **The "typing…" indicator (`send_typing`).** While a turn runs, show the contact that a reply is
 coming:
