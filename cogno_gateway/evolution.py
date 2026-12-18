@@ -26,13 +26,16 @@ import httpx
 from cogno_gateway.chunker import split_message
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
+from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.retry import post_with_retry
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
     MAX_MENTIONS,
     ButtonReply,
     ChannelConfig,
+    GroupJoin,
     InboundMessage,
+    JoinedMember,
     MediaRef,
     Mention,
     MessageKind,
@@ -116,6 +119,16 @@ def _whatsapp_mention_digits(user_id: str) -> str:
         return ""
     local = jid.split("@", 1)[0]
     return local if local.isdigit() else ""
+
+
+def _phone_jid(value: object) -> str:
+    """``value`` when it is a phone JID (``<phone>@s.whatsapp.net``), else ``""``.
+
+    The ONE normalization a routable WhatsApp identity passes: the author of a group message
+    (``key.participantAlt``) and a joined participant share it. An id routes ONLY as a phone JID; a
+    LID (``<lid>@lid``), a bare number, a ``dict``/``list``, ``None`` — anything that is not a string
+    ending in ``@s.whatsapp.net`` — is not routable and yields ``""``."""
+    return value if isinstance(value, str) and value.endswith("@s.whatsapp.net") else ""
 
 
 class EvolutionChannel:
@@ -263,7 +276,10 @@ class EvolutionChannel:
 
     # ── parse inbound (Evolution 'messages.upsert') ───────────────────
     def parse_inbound(self, payload: dict) -> Optional[InboundMessage]:
-        if payload.get("event") != "messages.upsert":
+        event = payload.get("event")
+        if event == "group-participants.update":
+            return self._parse_group_join(payload)
+        if event != "messages.upsert":
             return None
         data = payload.get("data", {}) or {}
         key = data.get("key", {}) or {}
@@ -285,10 +301,9 @@ class EvolutionChannel:
             # other host → SILENCE. The `@lid` is never promoted (there is no `@lid`→phone bridge to
             # resolve it with); a registered member's phone JID resolves on the host with no change
             # there (`channels._wa_same` already collapses it to the stored contact).
-            participant_alt = str(key.get("participantAlt", "") or "")
-            if not participant_alt.endswith("@s.whatsapp.net"):
+            group_author = _phone_jid(key.get("participantAlt"))
+            if not group_author:
                 return None
-            group_author = participant_alt
             # The RAW participant exactly as it arrived (`<lid>@lid` under addressingMode="lid").
             # It does NOT route and is never the identity — that is `author` (the phone JID above) —
             # but a reaction/quote key must repeat the original message's key as it came, so expose
@@ -375,6 +390,54 @@ class EvolutionChannel:
                       media=MediaRef(ref=message_id, mime=sub.get("mimetype", ""),
                                      url=sub.get("url", "")))
         return mk(MessageKind.UNKNOWN)
+
+    # ── group chats (0.1.28): members joined a room ───────────────────────────────────
+    def _parse_group_join(self, payload: dict) -> Optional[InboundMessage]:
+        """Evolution's ``group-participants.update`` (Baileys) → a ``MessageKind.GROUP_JOIN`` when
+        ``action == "add"``; ``remove``/``promote``/``demote`` are not a join and drop. ``data.id``
+        is the group JID (``…@g.us``) and ``data.participants`` the JIDs that joined — each a
+        :class:`JoinedMember` with an empty ``name`` (this event carries no display name).
+
+        A participant arrives as a bare JID string (kept as-is) OR, in this server version, as an
+        OBJECT (``{"id": "<lid>@lid", "phoneNumber": "<phone>@s.whatsapp.net", …}``); an object
+        yields the first of ``phoneNumber`` and ``id`` that is a phone JID (via :func:`_phone_jid`,
+        the SAME rule the group author passes), never its ``repr``. An object with only a ``@lid``
+        address, or any other item (a list, a number, ``None``), is dropped; if nothing routable is
+        left the event is not a join (``None``).
+
+        The webhook delivers this ONLY when the host subscribes to ``GROUP_PARTICIPANTS_UPDATE``, and
+        drops with the group switch off, exactly as every other group shape. Unlike Telegram, the
+        pure parser cannot know the bot's OWN JID (the same limit as ``mentions_bot``), so the bot's
+        own arrival is surfaced too and the HOST drops its own id by its own phone JID. No ``raw`` is
+        attached — the event carries only the room and the joined members, never who added them."""
+        if not self._cfg.accept_groups:
+            return None  # groups OFF (the default): drop at parse, as every other group shape
+        data = payload.get("data", {}) or {}
+        if not isinstance(data, dict) or data.get("action") != "add":
+            return None
+        group = str(data.get("id", "") or "")
+        if not group.endswith("@g.us"):
+            return None
+        participants = data.get("participants")
+        if not isinstance(participants, list):
+            return None
+        members: list[JoinedMember] = []
+        for p in participants:
+            if isinstance(p, str):
+                if p:  # a bare JID string, kept exactly as it arrived
+                    members.append(JoinedMember(user_id=p))
+            elif isinstance(p, dict):
+                # An object: the first of `phoneNumber`/`id` that is a phone JID (the group author's
+                # rule); `@lid`-only is not routable and drops. NEVER the dict's `repr`.
+                jid = _phone_jid(p.get("phoneNumber")) or _phone_jid(p.get("id"))
+                if jid:
+                    members.append(JoinedMember(user_id=jid))
+            # anything else (a list, a number, None) is not a participant and drops
+        if not members:
+            return None
+        return InboundMessage(
+            channel=self.name, sender=group, kind=MessageKind.GROUP_JOIN,
+            conversation_id=group, group_join=GroupJoin(members=tuple(members)))
 
     # ── fetch media (getBase64FromMediaMessage) ───────────────────────
     async def fetch_media(self, ref: MediaRef) -> bytes:
@@ -538,6 +601,13 @@ class EvolutionChannel:
         digits = _whatsapp_mention_digits(user_id)
         return "@" + digits if digits else label
 
+    def _pacing_for(self, recipient: str, message: OutboundMessage):
+        """The chunk pacing for THIS send, or ``None`` to send every chunk at once. A WhatsApp group
+        JID ends in ``@g.us``; anything else (a phone JID or a hidden-phone ``@lid``) is a 1:1 chat,
+        so "private" is simply "not a group JID" (``cogno_gateway.pacing.resolve``)."""
+        return resolve_pacing(self._cfg.chunk_pacing,
+                              is_private=not recipient.endswith("@g.us"), pace=message.pace)
+
     @staticmethod
     def _mentioned_in(chunk: str, mentions: list[Mention]) -> list[str]:
         """The ids for a ``sendText`` body's ``mentioned`` on THIS chunk: a mention whose ``@`` token
@@ -633,8 +703,10 @@ class EvolutionChannel:
                                           for b in message.buttons]})
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
                 else:
-                    for chunk in split_message(text, max_chars=max_chars):
-                        body = {"number": number, "text": chunk}
+                    chunks = split_message(text, max_chars=max_chars)
+
+                    async def _send_chunk(i: int, chunk: str) -> None:
+                        body: dict = {"number": number, "text": chunk}
                         mentioned = self._mentioned_in(chunk, message.mentions)
                         if mentioned:
                             body["mentioned"] = mentioned
@@ -642,6 +714,14 @@ class EvolutionChannel:
                             f"{self._base}/message/sendText/{self._instance}",
                             headers=self._headers(), json=body)
                         ids.append(str(resp.json().get("key", {}).get("id", "")))
+
+                    # Pace the chunks of a long PRIVATE reply when the host turned it on (a short
+                    # "typing…" pause between them); a group send and an opted-out message leave
+                    # all at once, exactly as before. See ``cogno_gateway.pacing``.
+                    await send_paced(chunks, max_chars=max_chars,
+                                     pacing=self._pacing_for(recipient, message),
+                                     send_chunk=_send_chunk,
+                                     show_typing=lambda: self.send_typing(recipient))
                 if message.audio is not None:
                     audio_b64 = base64.b64encode(message.audio).decode("ascii")
                     resp = await self._post(client,

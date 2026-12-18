@@ -21,10 +21,13 @@ import httpx
 from cogno_gateway.chunker import split_message
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
+from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
     ButtonReply,
     ChannelConfig,
+    GroupJoin,
+    JoinedMember,
     MEMBERSHIP_JOINED,
     MEMBERSHIP_LEFT,
     MAX_MENTIONS,
@@ -47,6 +50,12 @@ logger = logging.getLogger("cogno_gateway.telegram")
 # is not here: a bot cannot own a group. ``restricted`` is decided by its ``is_member`` flag.
 _STATUS_JOINED = frozenset({"member", "administrator"})
 _STATUS_LEFT = frozenset({"left", "kicked"})
+
+# A PERSON's presence in a group (0.1.28), for a ``chat_member`` join: unlike the bot, a person CAN
+# own the group, so ``creator`` counts as present. ``restricted`` is again decided by ``is_member``.
+# A JOIN is a transition from absent (``left``/``kicked``/``restricted`` without ``is_member``, or
+# an unknown status) INTO one of these.
+_STATUS_IN_ROOM = frozenset({"member", "administrator", "creator"})
 
 # The inbound ``Message`` fields that each arrive as ``MessageKind.VIDEO``: a video, a round video
 # message, and a GIF (which Telegram delivers as an MPEG-4 animation).
@@ -279,6 +288,9 @@ class TelegramChannel:
         member = payload.get("my_chat_member")
         if member:
             return self._parse_my_chat_member(member)
+        chat_member = payload.get("chat_member")
+        if chat_member:
+            return self._parse_chat_member(chat_member)
         reaction = payload.get("message_reaction")
         if reaction:
             return self._parse_reaction(reaction)
@@ -387,6 +399,9 @@ class TelegramChannel:
             status = self._service_membership(message)
             if status is not None:
                 return self._membership(chat, status)
+            join = self._service_group_join(message, chat)
+            if join is not None:
+                return join
             fields = self._group_fields(message, chat)
             if fields is None:
                 return None
@@ -480,6 +495,99 @@ class TelegramChannel:
             channel=self.name, sender=str(room), kind=MessageKind.MEMBERSHIP,
             conversation_id=str(room),
             membership=Membership(status=status, title=title if isinstance(title, str) else ""))
+
+    # ── group chats (0.1.28): a PERSON (never this bot) joined a room ──────────────────
+    def _parse_chat_member(self, update: Any) -> Optional[InboundMessage]:
+        """``chat_member``: Telegram's record that ANOTHER member's status in a chat changed. It
+        is the only shape that reports a join by INVITE LINK (no service message is posted for
+        one), which is why the webhook subscribes to it — and Telegram sends it only to a bot that
+        is an administrator of the room.
+
+        A ``MessageKind.GROUP_JOIN`` with one member comes out ONLY for a real transition INTO the
+        room: the old status was absent (``left``/``kicked``/``restricted`` without ``is_member``,
+        or unknown) and the new status is present (``member``/``administrator``/``creator``, or
+        ``restricted`` WITH ``is_member``). Everything else drops: the bot's own change (that is
+        ``my_chat_member``), another bot, a promotion or demotion, a leave, and a re-delivery whose
+        old and new status are both present — so a repeated update never becomes a second join."""
+        if not isinstance(update, dict):
+            return None
+        chat = update.get("chat") or {}
+        if (not self._cfg.accept_groups or not isinstance(chat, dict) or not self._is_group(chat)
+                or chat.get("is_forum") is True):
+            return None
+        new = update.get("new_chat_member")
+        old = update.get("old_chat_member")
+        if not isinstance(new, dict) or not isinstance(old, dict):
+            return None
+        user = new.get("user")
+        if not isinstance(user, dict) or self._is_this_bot(user) or user.get("is_bot") is True:
+            return None  # the bot (my_chat_member's business) and other bots are never welcomed
+        if self._in_room(old) or not self._in_room(new):
+            return None  # only absent → present is a join
+        member = self._joined_member(user)
+        if member is None:
+            return None
+        return self._group_join(chat, (member,))
+
+    def _service_group_join(self, message: dict, chat: dict) -> Optional[InboundMessage]:
+        """``new_chat_members`` naming PEOPLE other than this bot → a ``GROUP_JOIN``. The bot's own
+        arrival is handled first by :meth:`_service_membership`, so by here the batch adds only
+        others; other bots are skipped. ``None`` when nobody is left (the message then parses as
+        before, kind ``UNKNOWN``)."""
+        added = message.get("new_chat_members")
+        if not isinstance(added, list):
+            return None
+        members = []
+        for user in added:
+            if not isinstance(user, dict) or self._is_this_bot(user) or user.get("is_bot") is True:
+                continue
+            member = self._joined_member(user)
+            if member is not None:
+                members.append(member)
+        if not members:
+            return None
+        return self._group_join(chat, tuple(members),
+                                message_id=str(message.get("message_id", "") or ""))
+
+    @staticmethod
+    def _in_room(member: dict) -> bool:
+        """Is this ``ChatMember`` currently IN the room? ``restricted`` counts only with
+        ``is_member`` true; ``left``/``kicked``/unknown are out."""
+        status = member.get("status")
+        if status in _STATUS_IN_ROOM:
+            return True
+        return status == "restricted" and member.get("is_member") is True
+
+    @staticmethod
+    def _joined_member(user: dict) -> Optional[JoinedMember]:
+        """A Telegram ``User`` → a :class:`JoinedMember`, or ``None`` when it has no usable id.
+        ``name`` is the display name (``first_name`` plus ``last_name``, else the ``@username``,
+        else ``""``) — third-party text, carried only for a host that greets by name."""
+        uid = user.get("id")
+        if isinstance(uid, bool) or not isinstance(uid, (int, str)) or str(uid) == "":
+            return None
+        first = user.get("first_name") if isinstance(user.get("first_name"), str) else ""
+        last = user.get("last_name") if isinstance(user.get("last_name"), str) else ""
+        name = " ".join(p for p in (first, last) if p).strip()
+        if not name and isinstance(user.get("username"), str):
+            name = user["username"]
+        return JoinedMember(user_id=str(uid), name=name)
+
+    def _group_join(self, chat: dict, members: "tuple[JoinedMember, ...]", *,
+                    message_id: str = "") -> Optional[InboundMessage]:
+        """Assemble the ``GROUP_JOIN``: ``sender`` and ``conversation_id`` are the room, ``author``
+        stays empty (who added them is not carried), and no ``raw`` is attached — the event carries
+        only the joined members. Drops a forum (Phase 1 does not address its topics) and a chat with
+        no usable id."""
+        if chat.get("is_forum") is True or not members:
+            return None
+        room = chat.get("id")
+        if isinstance(room, bool) or not isinstance(room, (int, str)) or str(room) == "":
+            return None
+        return InboundMessage(
+            channel=self.name, sender=str(room), kind=MessageKind.GROUP_JOIN,
+            message_id=message_id, conversation_id=str(room),
+            group_join=GroupJoin(members=members))
 
     # ── group chats (0.1.4): the room, the author, and whether the bot was called ──────
     def _group_fields(self, message: dict, chat: dict) -> Optional[dict]:
@@ -604,6 +712,14 @@ class TelegramChannel:
             logger.warning("channel=telegram event=typing_failed error=%s", type(exc).__name__)
             return False
 
+    def _pacing_for(self, recipient: str, message: OutboundMessage):
+        """The chunk pacing for THIS send, or ``None`` to send every chunk at once. A Telegram 1:1
+        chat id is a POSITIVE integer (the user's id); a group/supergroup id is negative and a
+        public chat is an ``@username`` — so "private" is a bare-digits recipient, and anything
+        else is read as a group and never paced (``cogno_gateway.pacing.resolve``)."""
+        return resolve_pacing(self._cfg.chunk_pacing,
+                              is_private=recipient.isdigit(), pace=message.pace)
+
     # ── send ──────────────────────────────────────────────────────────
     def mention_token(self, user_id: str, label: str = "") -> str:
         """How a Telegram @-mention appears in the text: the plain ``label``, no ``@`` (the shared
@@ -702,7 +818,8 @@ class TelegramChannel:
                     if not chunks:
                         chunks = [text or " "]   # buttons need a message body
                 reply_to = _reply_id(message.reply_to_message_id)
-                for i, chunk in enumerate(chunks):
+
+                async def _send_chunk(i: int, chunk: str) -> None:
                     body: dict = {"chat_id": recipient, "text": chunk}
                     if reply_to is not None and i == 0:
                         # The FIRST chunk only: it is the one that says whom the bot answers.
@@ -724,6 +841,15 @@ class TelegramChannel:
                     resp = await self._post(client, f"{_API}/bot{self._token}/sendMessage",
                                             json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
+
+                # Pace the chunks of a long PRIVATE reply when the host turned it on (a short
+                # "typing…" pause between them); a group send and an opted-out message leave all
+                # at once, exactly as before. ``send_paced`` is a plain loop when pacing is
+                # ``None``. See ``cogno_gateway.pacing``.
+                await send_paced(chunks, max_chars=max_chars,
+                                 pacing=self._pacing_for(recipient, message),
+                                 send_chunk=_send_chunk,
+                                 show_typing=lambda: self.send_typing(recipient))
                 if message.audio is not None:
                     resp = await self._post(
                         client, f"{_API}/bot{self._token}/sendVoice",

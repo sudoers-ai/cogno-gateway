@@ -59,7 +59,9 @@ await wa.send(room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mentio
 
 `send_typing(recipient, recording=True)` asks for the "recording audio" variant where the channel distinguishes it (Telegram `record_voice`, Evolution `recording`) — for a voice-note reply. The `False` return of a channel that has no typing surface is the signal a keepalive reads to **stop looping** rather than spin.
 
-## 1:1 by default — groups only on Telegram, only when the host opts in
+A long PRIVATE reply's chunks can also be spaced apart on the way out, so they read as typed rather than pasted at once — that is `ChunkPacing`, off by default; see [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#3-replying-outbound).
+
+## 1:1 by default — groups when the host opts in (Telegram and WhatsApp via Evolution)
 
 By default every adapter drops group traffic at parse (Telegram `group`/`supergroup`, Evolution
 `@g.us`, WhatsApp Cloud a message carrying a `group_id`), so a host only receives 1:1 messages.
@@ -74,7 +76,10 @@ mention is read from the message's entities in UTF-16 offsets. `OutboundMessage(
 threads the reply to the message that called the bot. Off (the default) is 0.1.3 byte for byte.
 Since 0.1.6 the same switch also reports THIS bot joining or leaving a room, as one
 `MessageKind.MEMBERSHIP` message (`my_chat_member`, which the registrar now subscribes to, and the
-service messages), so a host can register a room the moment the bot is put in it.
+service messages), so a host can register a room the moment the bot is put in it. Since 0.1.28 it
+also reports members OTHER than the bot joining a room, as one `MessageKind.GROUP_JOIN` message
+carrying the newcomers' ids (and display names where the provider gives them) — on Telegram
+(`chat_member` / `new_chat_members`) and on WhatsApp (Evolution `group-participants.update`).
 See [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#2-receiving-inbound).
 
 ## Markup per channel, decided once

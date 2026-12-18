@@ -130,7 +130,29 @@ A REMOVAL arrives only as `my_chat_member`: a kicked bot receives nothing more f
 subscription until its webhook is registered again (`setWebhook` replaces the record); until then
 it still sees a join. Both shapes can arrive for the same join, so a host must handle a repeat.
 Dropped: the switch off, a private chat or a channel, a forum supergroup, a member that is not
-this bot, a service message about somebody else (that one parses as before, kind `UNKNOWN`).
+this bot. A service message about somebody ELSE joining is now a `GROUP_JOIN` (below); one about
+somebody else leaving still parses as before, kind `UNKNOWN`.
+
+**Members OTHER than this bot joined a room (since 0.1.28, Telegram and WhatsApp, same switch
+on).** A message of kind `MessageKind.GROUP_JOIN` says it: `sender` and `conversation_id` are the
+room, `author` is empty (who added them is not carried), and `group_join` is a `GroupJoin` whose
+`members` is a non-empty tuple of `JoinedMember(user_id, name)` in the order the provider listed
+them (a batch add is ONE event). `user_id` is the member's id at the provider — the same value a
+channel's `author` carries — and `name` is their DISPLAY name when the provider delivers it, the
+one piece of third-party text the event holds, offered only so a host MAY greet by name; never a
+log value, never a route. Only JOINS: a member leaving, a promotion or a demotion never becomes
+one. What goes to log is the host's to decide; keep it to a count and the kind.
+
+| channel | shapes that produce a join | the bot's own arrival |
+|---|---|---|
+| Telegram | a `chat_member` transition from absent (`left`/`kicked`/`restricted` without `is_member`) INTO the room — the one shape for an INVITE-LINK join, delivered only to an ADMIN bot once the webhook subscribes to `chat_member` (since 0.1.28); and a `new_chat_members` service message naming people | excluded by its known id/handle — it is a `MEMBERSHIP`, never a `GROUP_JOIN` (`name` carries `first_name`+`last_name`, else the `@username`) |
+| WhatsApp (Evolution) | `group-participants.update` with `action == "add"`; subscribe `GROUP_PARTICIPANTS_UPDATE` on the webhook (since 0.1.28). A participant is a bare JID string or an object (`{"id": "<lid>@lid", "phoneNumber": "<phone>@s.whatsapp.net", …}`); an object surfaces the first of `phoneNumber`/`id` that is a phone JID — a `@lid`-only object drops. `name` is always `""` — the event carries no display name | NOT excludable by the pure parser (it cannot know its own JID, the same limit as `mentions_bot`): every added member is surfaced by their PHONE JID and the HOST drops its own id by comparing it with its own phone number, NOT the `@lid` |
+
+`chat_member` and `new_chat_members` can BOTH fire for the same Telegram add, so a host must
+handle a repeat — the service message carries a `message_id` (deduplicable), the `chat_member`
+and the WhatsApp event carry none (dedup them by `(room, member, day)` as your welcome needs).
+A re-delivered `chat_member` whose old and new status are both "in" is not a join and never
+becomes a second one.
 
 **Can the bot read the room? (BotFather's privacy mode, since 0.1.6.)** With privacy mode ON,
 Telegram delivers to a bot in a group ONLY the commands addressed to it (`/x@your_bot`), the
@@ -313,6 +335,26 @@ await channel.send(msg.sender, OutboundMessage(text="Escolha um serviço:",
 `send` chunks long text (`split_message`, default 600 chars / 6 chunks — override
 via `ChannelConfig.max_chars`) and returns a `SendResult(ok, message_ids, error)`.
 A transport failure is returned (`ok=False`), not raised, so the host decides.
+
+**Pacing a long PRIVATE reply's chunks (`ChunkPacing`, 0.1.27).** By default a reply's chunks all
+leave at once. A host can ask for a short human pause BETWEEN chunks, with the "typing…" indicator
+up during it, so a multi-part reply reads as if it were being written rather than pasted:
+
+```python
+from cogno_gateway import ChannelConfig, ChunkPacing
+cfg = ChannelConfig(token=..., chunk_pacing=ChunkPacing(enabled=True))   # min 2s / max 3s / budget 10s
+```
+
+The first chunk leaves immediately; each later chunk is preceded by a pause in
+`[min_seconds, max_seconds]` scaled by that chunk's size, and the pauses are bounded — their sum
+never exceeds `total_budget_seconds`, so pacing can never add more than the budget to a turn. It is
+**OFF by default** (byte-for-byte the old behaviour) and applies to **PRIVATE conversations only** —
+a group send is never paced (the channel reads "group" from the recipient). Only the channels that
+can show typing honour it (`TelegramChannel`, `EvolutionChannel`); `WhatsAppCloudChannel` and
+`WebChannel` are unaffected. A single message opts out with `OutboundMessage(pace=False)` so it
+leaves all at once even when pacing is on — the host's per-message control of "conversation vs.
+alert" (a notification, a reminder, a one-time code). Polls, button menus and list menus are not
+paced.
 
 **Send retries (write-safe only).** The Evolution and WhatsApp Cloud adapters retry a send a few
 times (0.5 s → 1 s → 2 s backoff, 3 attempts total) but ONLY where the request provably never

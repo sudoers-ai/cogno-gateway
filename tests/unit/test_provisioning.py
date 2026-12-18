@@ -112,9 +112,10 @@ def test_the_subscribed_events_are_exactly_the_ones_this_library_can_PARSE():
     broken. The only thing that would tell anyone is this assertion.
     """
     assert set(EVOLUTION_WEBHOOK_EVENTS) == {
-        "MESSAGES_UPSERT",      # → EvolutionChannel.parse_inbound
-        "CONNECTION_UPDATE",    # → instance status (connected/disconnected)
-        "PRESENCE_UPDATE",      # → EvolutionChannel.parse_presence
+        "MESSAGES_UPSERT",              # → EvolutionChannel.parse_inbound
+        "CONNECTION_UPDATE",            # → instance status (connected/disconnected)
+        "PRESENCE_UPDATE",              # → EvolutionChannel.parse_presence
+        "GROUP_PARTICIPANTS_UPDATE",    # → EvolutionChannel.parse_inbound (GROUP_JOIN)
     }, "an event was added or dropped without deciding who consumes it"
 
 

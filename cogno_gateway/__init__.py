@@ -26,6 +26,8 @@ from cogno_gateway.types import (
     ChannelConfig,
     IMAGE_MIMES,
     InboundMessage,
+    GroupJoin,
+    JoinedMember,
     ListMenu,
     ListSection,
     Location,
@@ -47,6 +49,7 @@ from cogno_gateway.types import (
     Template,
 )
 from cogno_gateway.ports import Channel, GatewayError, PresenceAwareChannel
+from cogno_gateway.pacing import ChunkPacing
 from cogno_gateway.chunker import split_message
 from cogno_gateway.dedup import dedup_key
 from cogno_gateway.markup import tables_to_lists, to_channel_markup
@@ -89,6 +92,8 @@ __all__ = [
     "PresenceEvent",
     "Reaction",
     "Membership",
+    "GroupJoin",
+    "JoinedMember",
     "Mention",
     "MAX_MENTIONS",
     "MEMBERSHIP_JOINED",
@@ -102,6 +107,7 @@ __all__ = [
     "PollVote",
     "Template",
     "ChannelConfig",
+    "ChunkPacing",
     "SendResult",
     "Channel",
     "PresenceAwareChannel",

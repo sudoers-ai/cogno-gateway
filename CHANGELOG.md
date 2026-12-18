@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.1.28 — 2026-12-17
+
+### Added
+- **Members OTHER than this bot joining a group**, as one new `MessageKind.GROUP_JOIN` message
+  (`InboundMessage.group_join`), normalized across both channels that report it. A host can now
+  learn who entered a room — to greet the newcomers of the day, say — without sending anything.
+  - **The event.** `group_join` is a `GroupJoin` whose `members` is a non-empty tuple of
+    `JoinedMember(user_id, name)`, in the order the provider listed them (a batch add is ONE
+    event). `user_id` is the member's id at the provider (the same value a channel's `author`
+    carries); `name` is the DISPLAY name when the provider delivers it, the one piece of
+    third-party text the event holds — offered only so a host MAY greet by name, never a log value
+    and never a route. `sender` and `conversation_id` are the room; `author` is empty (who added
+    them is not carried) and no `raw` is attached. Both types are exported from the package root.
+  - **Telegram** (behind the same `accept_groups` switch, since 0.1.4): a `chat_member` transition
+    from absent INTO the room — the one shape that reports an INVITE-LINK join, delivered only to
+    an administrator bot once the webhook subscribes — and a `new_chat_members` service message
+    naming people. `name` folds `first_name`+`last_name`, else the `@username`. The bot's own
+    arrival stays a `MEMBERSHIP`, excluded by its known id/handle. Only a real transition into the
+    room is a join: a promotion, a demotion, a leave, and a re-delivery whose old and new status
+    are both "in" are not.
+  - **WhatsApp** (Evolution, same switch): `group-participants.update` with `action == "add"`;
+    `remove`/`promote`/`demote` are not a join. The event carries no display name, so `name` is
+    always `""`. A participant arrives as a bare JID string (kept as-is) or, in this server
+    version, as an object (`{"id": "<lid>@lid", "phoneNumber": "<phone>@s.whatsapp.net", …}`); an
+    object yields the first of `phoneNumber`/`id` that is a phone JID (the same normalization the
+    group author passes), never its `repr`, and a `@lid`-only object drops. The pure parser cannot
+    know the bot's own JID (the same limit as `mentions_bot`), so every added member is surfaced by
+    their phone JID and the host drops its own id by its own phone number, not the `@lid`.
+  - **`_ALLOWED_UPDATES` gains `chat_member`** and **`EVOLUTION_WEBHOOK_EVENTS` gains
+    `GROUP_PARTICIPANTS_UPDATE`.** A bot/instance registered before 0.1.28 keeps its old
+    subscription until its webhook is registered again (`setWebhook` / `webhook/set` REPLACE the
+    record); until then a WhatsApp join, and a Telegram invite-link join, do not reach it (a
+    Telegram add BY A MEMBER still arrives as a service message regardless).
+  - **Additive and compatible.** `group_join` is a reserved keyword-only field, `None` and hidden
+    from `repr` on every ordinary message, so a 1:1 message is unchanged byte for byte; a host that
+    does not handle the new kind is unaffected. The one behaviour change: a Telegram
+    `new_chat_members` naming people OTHER than the bot, which parsed to kind `UNKNOWN` before, is
+    now a `GROUP_JOIN` (a message a non-handling host dropped either way).
+
+## 0.1.27 — 2026-12-17
+
+### Added
+- **Pacing a long PRIVATE reply's chunks** (`cogno_gateway.pacing`, `ChunkPacing`). A reply too
+  long for one message is split into chunks (`split_message`); until now every chunk left at once.
+  A host can now ask for a short human pause BETWEEN chunks, with the "typing…" indicator showing
+  during it, so a multi-part reply reads as if it were being written rather than pasted. The first
+  chunk still leaves immediately; each later chunk is preceded by a pause in
+  `[min_seconds, max_seconds]` scaled by that chunk's size, and the pauses are bounded — their sum
+  never exceeds `total_budget_seconds`, so a many-part reply can never stall the turn.
+  - **OFF by default, byte-for-byte the old behaviour.** A host opts in per channel with
+    `ChannelConfig(chunk_pacing=ChunkPacing(enabled=True, min_seconds=2.0, max_seconds=3.0,
+    total_budget_seconds=10.0))`. `ChunkPacing` is exported from the package root.
+  - **PRIVATE conversations only.** A group send is never paced — the channel reads "group" from
+    the recipient (`TelegramChannel`: a non-positive-integer chat id; `EvolutionChannel`: a
+    `@g.us` JID). Only the channels that can show typing honour it (`TelegramChannel`,
+    `EvolutionChannel`); `WhatsAppCloudChannel` and `WebChannel` have no typing surface and are
+    unaffected.
+  - **`OutboundMessage.pace`** (default `True`) — a single message opts out with `pace=False` and
+    leaves all at once even when pacing is on, so a host keeps per-message control of
+    "conversation vs. alert" (a notification, a reminder, a one-time code). Additive and defaulted.
+  - Order is preserved by construction: the driver `await`s each pause and each send in sequence,
+    so a second message a host sends after this one (for example a text that follows a voice note)
+    can never overtake a chunk still waiting on its pause. A `send_typing` failure never matters —
+    it is best-effort and the send proceeds. Polls, button menus and list menus are structured
+    sends and are not paced.
+
 ## 0.1.26 — 2026-12-15
 
 ### Added

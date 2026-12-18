@@ -13,6 +13,8 @@ from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Optional
 
+from cogno_gateway.pacing import ChunkPacing
+
 
 # The MIME types every adapter sends as a visible IMAGE (WhatsApp `sendMedia` with
 # `mediatype: image`, Telegram `sendPhoto`, Cloud API `type: image`). JPEG and PNG are the formats
@@ -40,6 +42,7 @@ class MessageKind(str, Enum):
     STICKER = "sticker"
     INTERACTIVE = "interactive"   # a quick-reply / list / inline-button selection
     MEMBERSHIP = "membership"     # THIS bot joined or left a group (``InboundMessage.membership``)
+    GROUP_JOIN = "group_join"     # members OTHER than this bot joined a group (``InboundMessage.group_join``)
     POLL_VOTE = "poll_vote"       # a vote on a poll THIS bot sent (``InboundMessage.poll_vote``)
     UNKNOWN = "unknown"
 
@@ -171,6 +174,51 @@ class Membership:
 #: The two values of :attr:`Membership.status`.
 MEMBERSHIP_JOINED = "joined"
 MEMBERSHIP_LEFT = "left"
+
+
+@dataclass(frozen=True)
+class JoinedMember:
+    """One member — OTHER than this bot — who just joined a group.
+
+    ``user_id`` is the member's id AT THE PROVIDER, the same value a channel's ``author`` carries
+    inbound: a Telegram numeric user id as a string, or a WhatsApp participant's PHONE JID
+    (``<phone>@s.whatsapp.net``) — the one shape that routes, so a host can match it against the
+    author of a message and drop its own bot by its own phone number. It is what a host matches
+    against its own records; it is never resolved or promoted here.
+
+    ``name`` is the member's DISPLAY name when the provider delivers one with the join, ``""``
+    otherwise. Telegram's join carries it (``first_name`` plus ``last_name``, or the ``@username``);
+    WhatsApp's ``group-participants.update`` carries no name, so there it is always ``""``. It is the
+    ONE piece of third-party text this event carries, offered only so a host MAY greet a newcomer by
+    name — it is never a log value and never routes (that is ``user_id``)."""
+
+    user_id: str
+    name: str = ""
+
+
+@dataclass(frozen=True)
+class GroupJoin:
+    """One or more members OTHER than this bot joined a group (set on a ``MessageKind.GROUP_JOIN``
+    message only).
+
+    The two channels that report it normalize to the same shape: Telegram folds a ``chat_member``
+    transition INTO the room and a ``new_chat_members`` service message; WhatsApp folds Evolution's
+    ``group-participants.update`` with ``action == "add"``. A SINGLE event may name several members
+    (a batch add), so ``members`` is a tuple, in the order the provider listed them, never empty.
+
+    This bot's OWN arrival is NOT a group join — it is :class:`Membership` — and is kept out:
+    Telegram excludes the bot by its known id/handle, so a join naming only the bot is a
+    ``Membership`` and never a ``GroupJoin``. WhatsApp's event carries no identity the pure parser
+    can match against the bot (the same limit as ``mentions_bot``), so there every added member is
+    surfaced by their PHONE JID and the HOST drops its own id by comparing it with its own phone
+    number, NOT the ``@lid``. Neither channel carries a dedup key, so the same join can arrive twice
+    (WhatsApp re-delivers, Telegram folds two shapes); the HOST deduplicates repeated events.
+
+    Only JOINS. A member LEAVING never becomes one (Telegram ``left_chat_member`` / a
+    ``chat_member`` transition OUT; WhatsApp ``action == "remove"``), and neither does a promotion or
+    demotion."""
+
+    members: tuple["JoinedMember", ...]
 
 
 @dataclass
@@ -375,6 +423,11 @@ class InboundMessage:
     membership: Optional[Membership] = field(default=None, kw_only=True)
     #   set on a ``MessageKind.MEMBERSHIP`` message only: THIS bot joined or left the room
     #   (0.1.6). ``conversation_id`` and ``sender`` are the room; ``author`` is empty.
+    group_join: Optional["GroupJoin"] = field(default=None, kw_only=True)
+    #   set on a ``MessageKind.GROUP_JOIN`` message only: members OTHER than this bot joined the
+    #   room. ``conversation_id`` and ``sender`` are the room; ``author`` is empty (who added them
+    #   is not carried). Reserved like the fields above: hidden from ``repr`` at its default (see
+    #   ``_GROUP_FIELDS``), so a message without a join prints exactly as before.
     poll_vote: Optional["PollVote"] = field(default=None, kw_only=True)
     #   set on a ``MessageKind.POLL_VOTE`` message only (0.1.14): a vote on a poll THIS bot sent —
     #   who chose what, on which poll. ``selected=None`` means the vote was UNREAD (an empty or
@@ -404,11 +457,13 @@ class InboundMessage:
 # and ``mentioned_ids`` in 0.1.10 (the LIDs a host reads to decide ``mentions_bot``); ``poll_vote``
 # in 0.1.14 (a vote on a poll this bot sent, set on a ``POLL_VOTE`` message only — not a group
 # field, but reserved under the same rule); ``author_raw`` in 0.1.26 (the raw ``key.participant``
-# for quoting/reacting). Each is additive and default on every ordinary message (``()`` for
+# for quoting/reacting); ``group_join`` in 0.1.28 (members other than this bot joined, set on a
+# ``GROUP_JOIN`` message only). Each is additive and default on every ordinary message (``()`` for
 # ``mentioned_ids``, ``None`` for ``poll_vote``), so hiding it at its default keeps that message's
 # repr byte for byte as before the field existed.
 _GROUP_FIELDS = ("conversation_id", "author", "author_raw", "mentions_bot", "mentioned_ids",
-                 "reply_to_bot", "reply_to_message_id", "author_is_bot", "membership", "poll_vote")
+                 "reply_to_bot", "reply_to_message_id", "author_is_bot", "membership",
+                 "group_join", "poll_vote")
 
 
 @dataclass(frozen=True)
@@ -465,6 +520,14 @@ class OutboundMessage:
     # is not a positive integer is ignored. "" (the default) sends exactly as before. Other
     # adapters ignore it.
     reply_to_message_id: str = ""
+    # Whether this reply MAY be paced between its chunks when the channel's
+    # ``ChannelConfig.chunk_pacing`` is enabled and the conversation is private
+    # (``cogno_gateway.pacing``). ``True`` (the default) means an ordinary conversational reply
+    # paces when the tenant turned pacing on; set ``False`` for a message that must leave all at
+    # once even then — a notification, a reminder, a one-time code — so the host keeps per-message
+    # control of "conversation vs. alert" while pacing stays OFF by default library-wide. Ignored
+    # when pacing is disabled, in a group, and on channels with no typing surface.
+    pace: bool = True
     # Members to @-mention in a GROUP reply. Composed by the HOST, never the model: the host puts
     # each one's ``Channel.mention_token`` in ``text`` and lists the Mention here. ``EvolutionChannel``
     # notifies (WhatsApp) by sending ``mentioned`` on the chunk that carries the tokens;
@@ -523,6 +586,14 @@ class ChannelConfig:
     # The bot's ``@handle`` (``getMe``), with or without the ``@``; any case. It is what an
     # ``@mention`` is compared with. Empty → no message ever reads as mentioning the bot.
     bot_username: str = ""
+    # ── Pacing a long PRIVATE reply's chunks (``cogno_gateway.pacing``). DISABLED by default, which
+    # is byte-for-byte the behaviour before it existed: a reply's chunks leave all at once. A host
+    # enables and tunes it with ``ChunkPacing(enabled=True, min_seconds=…, max_seconds=…,
+    # total_budget_seconds=…)`` — a short "typing…" pause between chunks, bounded by the budget.
+    # Only the conversational channels that can show typing honour it (Telegram, Evolution); a group
+    # send is never paced (the channel reads "group" from the recipient), and a single message opts
+    # out with ``OutboundMessage.pace=False``.
+    chunk_pacing: ChunkPacing = field(default_factory=ChunkPacing)
 
 
 @dataclass

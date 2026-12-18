@@ -188,14 +188,16 @@ def test_an_upgrade_to_a_supergroup_joins_the_new_room_and_leaves_the_old_one():
 
 
 @pytest.mark.parametrize("fields", [
-    {"new_chat_members": [_person()]},      # somebody ELSE joined
     {"left_chat_member": _person()},        # somebody ELSE left
     {"group_chat_created": False},
-], ids=["other-joined", "other-left", "created-false"])
+], ids=["other-left", "created-false"])
 def test_control_a_service_message_about_somebody_else_is_not_a_membership(fields):
-    """It parses as it did before 0.1.6: a group message of kind UNKNOWN, never a membership."""
+    """It is not a MEMBERSHIP (that is the bot's own), nor — for these shapes — a GROUP_JOIN: it
+    parses as before, a group message of kind UNKNOWN. (A ``new_chat_members`` naming OTHERS is now
+    a ``GROUP_JOIN``, pinned in ``test_telegram_group_join.py``.)"""
     got = _on().parse_inbound(_service(**fields))
-    assert got is not None and got.kind is MessageKind.UNKNOWN and got.membership is None
+    assert got is not None and got.kind is MessageKind.UNKNOWN
+    assert got.membership is None and got.group_join is None
 
 
 # ── the switch ────────────────────────────────────────────────────────────────────────────
