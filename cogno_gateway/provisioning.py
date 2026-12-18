@@ -51,9 +51,14 @@ DEFAULT_WEBHOOK_PATH_TEMPLATE = "/webhook/{account}"
 # the subscription that method is simply never called: a reader waiting on "are they still
 # typing?" degrades to a plain timer and nothing looks broken.
 #
+# ``GROUP_PARTICIPANTS_UPDATE`` (0.1.28) is what :meth:`EvolutionChannel.parse_inbound` reads to
+# emit a ``MessageKind.GROUP_JOIN`` when members join a room (``action == "add"``); without the
+# subscription a host learns of no WhatsApp joins.
+#
 # Changing this list REQUIRES re-registering every live instance: ``webhook/set`` REPLACES the
 # record, so an instance keeps its old subscription until it is rewritten.
-EVOLUTION_WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "PRESENCE_UPDATE"]
+EVOLUTION_WEBHOOK_EVENTS = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "PRESENCE_UPDATE",
+                            "GROUP_PARTICIPANTS_UPDATE"]
 
 
 def evolution_webhook_payload(url: str, secret: str = "") -> dict:

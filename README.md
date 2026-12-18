@@ -74,7 +74,10 @@ mention is read from the message's entities in UTF-16 offsets. `OutboundMessage(
 threads the reply to the message that called the bot. Off (the default) is 0.1.3 byte for byte.
 Since 0.1.6 the same switch also reports THIS bot joining or leaving a room, as one
 `MessageKind.MEMBERSHIP` message (`my_chat_member`, which the registrar now subscribes to, and the
-service messages), so a host can register a room the moment the bot is put in it.
+service messages), so a host can register a room the moment the bot is put in it. Since 0.1.28 it
+also reports members OTHER than the bot joining a room, as one `MessageKind.GROUP_JOIN` message
+carrying the newcomers' ids (and display names where the provider gives them) — on Telegram
+(`chat_member` / `new_chat_members`) and on WhatsApp (Evolution `group-participants.update`).
 See [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#2-receiving-inbound).
 
 ## Markup per channel, decided once

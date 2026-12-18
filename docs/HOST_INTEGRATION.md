@@ -130,7 +130,29 @@ A REMOVAL arrives only as `my_chat_member`: a kicked bot receives nothing more f
 subscription until its webhook is registered again (`setWebhook` replaces the record); until then
 it still sees a join. Both shapes can arrive for the same join, so a host must handle a repeat.
 Dropped: the switch off, a private chat or a channel, a forum supergroup, a member that is not
-this bot, a service message about somebody else (that one parses as before, kind `UNKNOWN`).
+this bot. A service message about somebody ELSE joining is now a `GROUP_JOIN` (below); one about
+somebody else leaving still parses as before, kind `UNKNOWN`.
+
+**Members OTHER than this bot joined a room (since 0.1.28, Telegram and WhatsApp, same switch
+on).** A message of kind `MessageKind.GROUP_JOIN` says it: `sender` and `conversation_id` are the
+room, `author` is empty (who added them is not carried), and `group_join` is a `GroupJoin` whose
+`members` is a non-empty tuple of `JoinedMember(user_id, name)` in the order the provider listed
+them (a batch add is ONE event). `user_id` is the member's id at the provider — the same value a
+channel's `author` carries — and `name` is their DISPLAY name when the provider delivers it, the
+one piece of third-party text the event holds, offered only so a host MAY greet by name; never a
+log value, never a route. Only JOINS: a member leaving, a promotion or a demotion never becomes
+one. What goes to log is the host's to decide; keep it to a count and the kind.
+
+| channel | shapes that produce a join | the bot's own arrival |
+|---|---|---|
+| Telegram | a `chat_member` transition from absent (`left`/`kicked`/`restricted` without `is_member`) INTO the room — the one shape for an INVITE-LINK join, delivered only to an ADMIN bot once the webhook subscribes to `chat_member` (since 0.1.28); and a `new_chat_members` service message naming people | excluded by its known id/handle — it is a `MEMBERSHIP`, never a `GROUP_JOIN` (`name` carries `first_name`+`last_name`, else the `@username`) |
+| WhatsApp (Evolution) | `group-participants.update` with `action == "add"`; subscribe `GROUP_PARTICIPANTS_UPDATE` on the webhook (since 0.1.28). `name` is always `""` — the event carries no display name | NOT excludable by the pure parser (it cannot know its own JID, the same limit as `mentions_bot`): every added participant is surfaced verbatim and the HOST drops its own id (the `bot_lid` it stores) |
+
+`chat_member` and `new_chat_members` can BOTH fire for the same Telegram add, so a host must
+handle a repeat — the service message carries a `message_id` (deduplicable), the `chat_member`
+and the WhatsApp event carry none (dedup them by `(room, member, day)` as your welcome needs).
+A re-delivered `chat_member` whose old and new status are both "in" is not a join and never
+becomes a second one.
 
 **Can the bot read the room? (BotFather's privacy mode, since 0.1.6.)** With privacy mode ON,
 Telegram delivers to a bot in a group ONLY the commands addressed to it (`/x@your_bot`), the

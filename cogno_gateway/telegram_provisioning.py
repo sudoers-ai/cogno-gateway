@@ -62,8 +62,14 @@ logger = logging.getLogger(__name__)
 # ``poll_answer`` (0.1.16) carries a vote on a non-anonymous poll this bot sent; Telegram never
 # delivers it unless the webhook subscribes to it, so a bot registered before 0.1.16 reads no votes
 # until its webhook is registered again (the host's live poll results depend on the re-registration).
+#
+# ``chat_member`` (0.1.28) carries ANOTHER member's status change — the one shape that reports a join
+# by INVITE LINK (no service message is posted for one) → ``MessageKind.GROUP_JOIN``. Telegram sends
+# it only to a bot that is an ADMINISTRATOR of the room, and only once the webhook subscribes to it,
+# so a bot registered before 0.1.28 sees no invite-link joins until its webhook is registered again
+# (an add BY A MEMBER still arrives as a ``new_chat_members`` service message regardless).
 _ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "message_reaction",
-                    "my_chat_member", "poll_answer"]
+                    "my_chat_member", "chat_member", "poll_answer"]
 
 
 def reads_all_of(data: Any) -> "Optional[bool]":

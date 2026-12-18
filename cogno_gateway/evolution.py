@@ -33,7 +33,9 @@ from cogno_gateway.types import (
     MAX_MENTIONS,
     ButtonReply,
     ChannelConfig,
+    GroupJoin,
     InboundMessage,
+    JoinedMember,
     MediaRef,
     Mention,
     MessageKind,
@@ -264,7 +266,10 @@ class EvolutionChannel:
 
     # ── parse inbound (Evolution 'messages.upsert') ───────────────────
     def parse_inbound(self, payload: dict) -> Optional[InboundMessage]:
-        if payload.get("event") != "messages.upsert":
+        event = payload.get("event")
+        if event == "group-participants.update":
+            return self._parse_group_join(payload)
+        if event != "messages.upsert":
             return None
         data = payload.get("data", {}) or {}
         key = data.get("key", {}) or {}
@@ -376,6 +381,38 @@ class EvolutionChannel:
                       media=MediaRef(ref=message_id, mime=sub.get("mimetype", ""),
                                      url=sub.get("url", "")))
         return mk(MessageKind.UNKNOWN)
+
+    # ── group chats (0.1.28): members joined a room ───────────────────────────────────
+    def _parse_group_join(self, payload: dict) -> Optional[InboundMessage]:
+        """Evolution's ``group-participants.update`` (Baileys) → a ``MessageKind.GROUP_JOIN`` when
+        ``action == "add"``; ``remove``/``promote``/``demote`` are not a join and drop. ``data.id``
+        is the group JID (``…@g.us``) and ``data.participants`` the JIDs that joined — surfaced
+        verbatim, each a :class:`JoinedMember` with an empty ``name`` (this event carries no display
+        name).
+
+        The webhook delivers this ONLY when the host subscribes to ``GROUP_PARTICIPANTS_UPDATE``, and
+        drops with the group switch off, exactly as every other group shape. Unlike Telegram, the
+        pure parser cannot know the bot's OWN JID (the same limit as ``mentions_bot``), so the bot's
+        own arrival is surfaced too and the HOST drops its own id (the ``bot_lid`` it stores). No
+        ``raw`` is attached — the event carries only the room and the joined members, never who
+        added them."""
+        if not self._cfg.accept_groups:
+            return None  # groups OFF (the default): drop at parse, as every other group shape
+        data = payload.get("data", {}) or {}
+        if not isinstance(data, dict) or data.get("action") != "add":
+            return None
+        group = str(data.get("id", "") or "")
+        if not group.endswith("@g.us"):
+            return None
+        participants = data.get("participants")
+        if not isinstance(participants, list):
+            return None
+        members = [JoinedMember(user_id=str(p)) for p in participants if p and str(p)]
+        if not members:
+            return None
+        return InboundMessage(
+            channel=self.name, sender=group, kind=MessageKind.GROUP_JOIN,
+            conversation_id=group, group_join=GroupJoin(members=tuple(members)))
 
     # ── fetch media (getBase64FromMediaMessage) ───────────────────────
     async def fetch_media(self, ref: MediaRef) -> bytes:

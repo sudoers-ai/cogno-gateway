@@ -65,8 +65,10 @@ def test_register_sends_url_secret_and_allowed_updates():
     # two lists that drift silently change which features work
     # ``my_chat_member`` since 0.1.6: the one event that reports the bot REMOVED from a group.
     # ``poll_answer`` since 0.1.16: a vote on a non-anonymous poll this bot sent.
+    # ``chat_member`` since 0.1.28: another member's status change → a GROUP_JOIN (invite-link joins).
     assert payload["allowed_updates"] == ["message", "edited_message", "callback_query",
-                                          "message_reaction", "my_chat_member", "poll_answer"]
+                                          "message_reaction", "my_chat_member", "chat_member",
+                                          "poll_answer"]
 
 
 def test_register_omits_secret_token_when_secret_empty():
