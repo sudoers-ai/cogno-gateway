@@ -13,6 +13,8 @@ from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Optional
 
+from cogno_gateway.pacing import ChunkPacing
+
 
 # The MIME types every adapter sends as a visible IMAGE (WhatsApp `sendMedia` with
 # `mediatype: image`, Telegram `sendPhoto`, Cloud API `type: image`). JPEG and PNG are the formats
@@ -465,6 +467,14 @@ class OutboundMessage:
     # is not a positive integer is ignored. "" (the default) sends exactly as before. Other
     # adapters ignore it.
     reply_to_message_id: str = ""
+    # Whether this reply MAY be paced between its chunks when the channel's
+    # ``ChannelConfig.chunk_pacing`` is enabled and the conversation is private
+    # (``cogno_gateway.pacing``). ``True`` (the default) means an ordinary conversational reply
+    # paces when the tenant turned pacing on; set ``False`` for a message that must leave all at
+    # once even then — a notification, a reminder, a one-time code — so the host keeps per-message
+    # control of "conversation vs. alert" while pacing stays OFF by default library-wide. Ignored
+    # when pacing is disabled, in a group, and on channels with no typing surface.
+    pace: bool = True
     # Members to @-mention in a GROUP reply. Composed by the HOST, never the model: the host puts
     # each one's ``Channel.mention_token`` in ``text`` and lists the Mention here. ``EvolutionChannel``
     # notifies (WhatsApp) by sending ``mentioned`` on the chunk that carries the tokens;
@@ -523,6 +533,14 @@ class ChannelConfig:
     # The bot's ``@handle`` (``getMe``), with or without the ``@``; any case. It is what an
     # ``@mention`` is compared with. Empty → no message ever reads as mentioning the bot.
     bot_username: str = ""
+    # ── Pacing a long PRIVATE reply's chunks (``cogno_gateway.pacing``). DISABLED by default, which
+    # is byte-for-byte the behaviour before it existed: a reply's chunks leave all at once. A host
+    # enables and tunes it with ``ChunkPacing(enabled=True, min_seconds=…, max_seconds=…,
+    # total_budget_seconds=…)`` — a short "typing…" pause between chunks, bounded by the budget.
+    # Only the conversational channels that can show typing honour it (Telegram, Evolution); a group
+    # send is never paced (the channel reads "group" from the recipient), and a single message opts
+    # out with ``OutboundMessage.pace=False``.
+    chunk_pacing: ChunkPacing = field(default_factory=ChunkPacing)
 
 
 @dataclass

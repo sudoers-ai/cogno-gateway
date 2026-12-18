@@ -314,6 +314,26 @@ await channel.send(msg.sender, OutboundMessage(text="Escolha um serviço:",
 via `ChannelConfig.max_chars`) and returns a `SendResult(ok, message_ids, error)`.
 A transport failure is returned (`ok=False`), not raised, so the host decides.
 
+**Pacing a long PRIVATE reply's chunks (`ChunkPacing`, 0.1.27).** By default a reply's chunks all
+leave at once. A host can ask for a short human pause BETWEEN chunks, with the "typing…" indicator
+up during it, so a multi-part reply reads as if it were being written rather than pasted:
+
+```python
+from cogno_gateway import ChannelConfig, ChunkPacing
+cfg = ChannelConfig(token=..., chunk_pacing=ChunkPacing(enabled=True))   # min 2s / max 3s / budget 10s
+```
+
+The first chunk leaves immediately; each later chunk is preceded by a pause in
+`[min_seconds, max_seconds]` scaled by that chunk's size, and the pauses are bounded — their sum
+never exceeds `total_budget_seconds`, so pacing can never add more than the budget to a turn. It is
+**OFF by default** (byte-for-byte the old behaviour) and applies to **PRIVATE conversations only** —
+a group send is never paced (the channel reads "group" from the recipient). Only the channels that
+can show typing honour it (`TelegramChannel`, `EvolutionChannel`); `WhatsAppCloudChannel` and
+`WebChannel` are unaffected. A single message opts out with `OutboundMessage(pace=False)` so it
+leaves all at once even when pacing is on — the host's per-message control of "conversation vs.
+alert" (a notification, a reminder, a one-time code). Polls, button menus and list menus are not
+paced.
+
 **Send retries (write-safe only).** The Evolution and WhatsApp Cloud adapters retry a send a few
 times (0.5 s → 1 s → 2 s backoff, 3 attempts total) but ONLY where the request provably never
 reached the provider — a connection failure, a 429 (a short `Retry-After` honoured; a long one is

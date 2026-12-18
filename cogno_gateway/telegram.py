@@ -21,6 +21,7 @@ import httpx
 from cogno_gateway.chunker import split_message
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
+from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
     ButtonReply,
@@ -604,6 +605,14 @@ class TelegramChannel:
             logger.warning("channel=telegram event=typing_failed error=%s", type(exc).__name__)
             return False
 
+    def _pacing_for(self, recipient: str, message: OutboundMessage):
+        """The chunk pacing for THIS send, or ``None`` to send every chunk at once. A Telegram 1:1
+        chat id is a POSITIVE integer (the user's id); a group/supergroup id is negative and a
+        public chat is an ``@username`` — so "private" is a bare-digits recipient, and anything
+        else is read as a group and never paced (``cogno_gateway.pacing.resolve``)."""
+        return resolve_pacing(self._cfg.chunk_pacing,
+                              is_private=recipient.isdigit(), pace=message.pace)
+
     # ── send ──────────────────────────────────────────────────────────
     def mention_token(self, user_id: str, label: str = "") -> str:
         """How a Telegram @-mention appears in the text: the plain ``label``, no ``@`` (the shared
@@ -702,7 +711,8 @@ class TelegramChannel:
                     if not chunks:
                         chunks = [text or " "]   # buttons need a message body
                 reply_to = _reply_id(message.reply_to_message_id)
-                for i, chunk in enumerate(chunks):
+
+                async def _send_chunk(i: int, chunk: str) -> None:
                     body: dict = {"chat_id": recipient, "text": chunk}
                     if reply_to is not None and i == 0:
                         # The FIRST chunk only: it is the one that says whom the bot answers.
@@ -724,6 +734,15 @@ class TelegramChannel:
                     resp = await self._post(client, f"{_API}/bot{self._token}/sendMessage",
                                             json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
+
+                # Pace the chunks of a long PRIVATE reply when the host turned it on (a short
+                # "typing…" pause between them); a group send and an opted-out message leave all
+                # at once, exactly as before. ``send_paced`` is a plain loop when pacing is
+                # ``None``. See ``cogno_gateway.pacing``.
+                await send_paced(chunks, max_chars=max_chars,
+                                 pacing=self._pacing_for(recipient, message),
+                                 send_chunk=_send_chunk,
+                                 show_typing=lambda: self.send_typing(recipient))
                 if message.audio is not None:
                     resp = await self._post(
                         client, f"{_API}/bot{self._token}/sendVoice",

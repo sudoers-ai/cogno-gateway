@@ -26,6 +26,7 @@ import httpx
 from cogno_gateway.chunker import split_message
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
+from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.retry import post_with_retry
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
@@ -538,6 +539,13 @@ class EvolutionChannel:
         digits = _whatsapp_mention_digits(user_id)
         return "@" + digits if digits else label
 
+    def _pacing_for(self, recipient: str, message: OutboundMessage):
+        """The chunk pacing for THIS send, or ``None`` to send every chunk at once. A WhatsApp group
+        JID ends in ``@g.us``; anything else (a phone JID or a hidden-phone ``@lid``) is a 1:1 chat,
+        so "private" is simply "not a group JID" (``cogno_gateway.pacing.resolve``)."""
+        return resolve_pacing(self._cfg.chunk_pacing,
+                              is_private=not recipient.endswith("@g.us"), pace=message.pace)
+
     @staticmethod
     def _mentioned_in(chunk: str, mentions: list[Mention]) -> list[str]:
         """The ids for a ``sendText`` body's ``mentioned`` on THIS chunk: a mention whose ``@`` token
@@ -633,8 +641,10 @@ class EvolutionChannel:
                                           for b in message.buttons]})
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
                 else:
-                    for chunk in split_message(text, max_chars=max_chars):
-                        body = {"number": number, "text": chunk}
+                    chunks = split_message(text, max_chars=max_chars)
+
+                    async def _send_chunk(i: int, chunk: str) -> None:
+                        body: dict = {"number": number, "text": chunk}
                         mentioned = self._mentioned_in(chunk, message.mentions)
                         if mentioned:
                             body["mentioned"] = mentioned
@@ -642,6 +652,14 @@ class EvolutionChannel:
                             f"{self._base}/message/sendText/{self._instance}",
                             headers=self._headers(), json=body)
                         ids.append(str(resp.json().get("key", {}).get("id", "")))
+
+                    # Pace the chunks of a long PRIVATE reply when the host turned it on (a short
+                    # "typing…" pause between them); a group send and an opted-out message leave
+                    # all at once, exactly as before. See ``cogno_gateway.pacing``.
+                    await send_paced(chunks, max_chars=max_chars,
+                                     pacing=self._pacing_for(recipient, message),
+                                     send_chunk=_send_chunk,
+                                     show_typing=lambda: self.send_typing(recipient))
                 if message.audio is not None:
                     audio_b64 = base64.b64encode(message.audio).decode("ascii")
                     resp = await self._post(client,
