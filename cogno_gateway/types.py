@@ -181,9 +181,10 @@ class JoinedMember:
     """One member — OTHER than this bot — who just joined a group.
 
     ``user_id`` is the member's id AT THE PROVIDER, the same value a channel's ``author`` carries
-    inbound: a Telegram numeric user id as a string, or a WhatsApp participant JID
-    (``<phone>@s.whatsapp.net`` or ``<lid>@lid``) exactly as the event delivered it. It is what a
-    host matches against its own records; it is never resolved or promoted here.
+    inbound: a Telegram numeric user id as a string, or a WhatsApp participant's PHONE JID
+    (``<phone>@s.whatsapp.net``) — the one shape that routes, so a host can match it against the
+    author of a message and drop its own bot by its own phone number. It is what a host matches
+    against its own records; it is never resolved or promoted here.
 
     ``name`` is the member's DISPLAY name when the provider delivers one with the join, ``""``
     otherwise. Telegram's join carries it (``first_name`` plus ``last_name``, or the ``@username``);
@@ -208,8 +209,10 @@ class GroupJoin:
     This bot's OWN arrival is NOT a group join — it is :class:`Membership` — and is kept out:
     Telegram excludes the bot by its known id/handle, so a join naming only the bot is a
     ``Membership`` and never a ``GroupJoin``. WhatsApp's event carries no identity the pure parser
-    can match against the bot (the same limit as ``mentions_bot``), so there every added participant
-    is surfaced verbatim and the HOST drops its own id (the ``bot_lid`` it stores).
+    can match against the bot (the same limit as ``mentions_bot``), so there every added member is
+    surfaced by their PHONE JID and the HOST drops its own id by comparing it with its own phone
+    number, NOT the ``@lid``. Neither channel carries a dedup key, so the same join can arrive twice
+    (WhatsApp re-delivers, Telegram folds two shapes); the HOST deduplicates repeated events.
 
     Only JOINS. A member LEAVING never becomes one (Telegram ``left_chat_member`` / a
     ``chat_member`` transition OUT; WhatsApp ``action == "remove"``), and neither does a promotion or

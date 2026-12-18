@@ -121,6 +121,16 @@ def _whatsapp_mention_digits(user_id: str) -> str:
     return local if local.isdigit() else ""
 
 
+def _phone_jid(value: object) -> str:
+    """``value`` when it is a phone JID (``<phone>@s.whatsapp.net``), else ``""``.
+
+    The ONE normalization a routable WhatsApp identity passes: the author of a group message
+    (``key.participantAlt``) and a joined participant share it. An id routes ONLY as a phone JID; a
+    LID (``<lid>@lid``), a bare number, a ``dict``/``list``, ``None`` — anything that is not a string
+    ending in ``@s.whatsapp.net`` — is not routable and yields ``""``."""
+    return value if isinstance(value, str) and value.endswith("@s.whatsapp.net") else ""
+
+
 class EvolutionChannel:
     name = "whatsapp"
 
@@ -291,10 +301,9 @@ class EvolutionChannel:
             # other host → SILENCE. The `@lid` is never promoted (there is no `@lid`→phone bridge to
             # resolve it with); a registered member's phone JID resolves on the host with no change
             # there (`channels._wa_same` already collapses it to the stored contact).
-            participant_alt = str(key.get("participantAlt", "") or "")
-            if not participant_alt.endswith("@s.whatsapp.net"):
+            group_author = _phone_jid(key.get("participantAlt"))
+            if not group_author:
                 return None
-            group_author = participant_alt
             # The RAW participant exactly as it arrived (`<lid>@lid` under addressingMode="lid").
             # It does NOT route and is never the identity — that is `author` (the phone JID above) —
             # but a reaction/quote key must repeat the original message's key as it came, so expose
@@ -386,16 +395,21 @@ class EvolutionChannel:
     def _parse_group_join(self, payload: dict) -> Optional[InboundMessage]:
         """Evolution's ``group-participants.update`` (Baileys) → a ``MessageKind.GROUP_JOIN`` when
         ``action == "add"``; ``remove``/``promote``/``demote`` are not a join and drop. ``data.id``
-        is the group JID (``…@g.us``) and ``data.participants`` the JIDs that joined — surfaced
-        verbatim, each a :class:`JoinedMember` with an empty ``name`` (this event carries no display
-        name).
+        is the group JID (``…@g.us``) and ``data.participants`` the JIDs that joined — each a
+        :class:`JoinedMember` with an empty ``name`` (this event carries no display name).
+
+        A participant arrives as a bare JID string (kept as-is) OR, in this server version, as an
+        OBJECT (``{"id": "<lid>@lid", "phoneNumber": "<phone>@s.whatsapp.net", …}``); an object
+        yields the first of ``phoneNumber`` and ``id`` that is a phone JID (via :func:`_phone_jid`,
+        the SAME rule the group author passes), never its ``repr``. An object with only a ``@lid``
+        address, or any other item (a list, a number, ``None``), is dropped; if nothing routable is
+        left the event is not a join (``None``).
 
         The webhook delivers this ONLY when the host subscribes to ``GROUP_PARTICIPANTS_UPDATE``, and
         drops with the group switch off, exactly as every other group shape. Unlike Telegram, the
         pure parser cannot know the bot's OWN JID (the same limit as ``mentions_bot``), so the bot's
-        own arrival is surfaced too and the HOST drops its own id (the ``bot_lid`` it stores). No
-        ``raw`` is attached — the event carries only the room and the joined members, never who
-        added them."""
+        own arrival is surfaced too and the HOST drops its own id by its own phone JID. No ``raw`` is
+        attached — the event carries only the room and the joined members, never who added them."""
         if not self._cfg.accept_groups:
             return None  # groups OFF (the default): drop at parse, as every other group shape
         data = payload.get("data", {}) or {}
@@ -407,7 +421,18 @@ class EvolutionChannel:
         participants = data.get("participants")
         if not isinstance(participants, list):
             return None
-        members = [JoinedMember(user_id=str(p)) for p in participants if p and str(p)]
+        members: list[JoinedMember] = []
+        for p in participants:
+            if isinstance(p, str):
+                if p:  # a bare JID string, kept exactly as it arrived
+                    members.append(JoinedMember(user_id=p))
+            elif isinstance(p, dict):
+                # An object: the first of `phoneNumber`/`id` that is a phone JID (the group author's
+                # rule); `@lid`-only is not routable and drops. NEVER the dict's `repr`.
+                jid = _phone_jid(p.get("phoneNumber")) or _phone_jid(p.get("id"))
+                if jid:
+                    members.append(JoinedMember(user_id=jid))
+            # anything else (a list, a number, None) is not a participant and drops
         if not members:
             return None
         return InboundMessage(

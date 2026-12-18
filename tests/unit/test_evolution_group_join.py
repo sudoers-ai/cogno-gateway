@@ -89,6 +89,49 @@ def test_shapes_that_are_not_a_join_drop(payload):
     assert EvolutionChannel(_cfg()).parse_inbound(payload) is None
 
 
+ALICE_LID = "111111111111111@lid"
+BOB_LID = "222222222222222@lid"
+
+
+def test_an_object_participant_yields_the_phone_jid():
+    """This server version sends each participant as an object; the member routes by `phoneNumber`
+    (a phone JID), never the dict's `repr`, and never the `@lid`."""
+    obj = {"id": ALICE_LID, "phoneNumber": ALICE, "lid": ALICE_LID, "admin": None}
+    got = EvolutionChannel(_cfg()).parse_inbound(_event("add", [obj]))
+    assert got.group_join.members == (JoinedMember(user_id=ALICE, name=""),)
+
+
+def test_an_object_with_the_phone_jid_only_in_id_still_resolves():
+    """When `phoneNumber` is absent/not a phone JID, `id` is tried next."""
+    obj = {"id": BOB, "lid": BOB_LID}
+    got = EvolutionChannel(_cfg()).parse_inbound(_event("add", [obj]))
+    assert got.group_join.members == (JoinedMember(user_id=BOB),)
+
+
+def test_an_object_with_only_a_lid_address_is_not_a_member():
+    """No phone JID anywhere → not routable → dropped; a lone such object is not a join."""
+    obj = {"id": ALICE_LID, "phoneNumber": ALICE_LID, "lid": ALICE_LID}
+    assert EvolutionChannel(_cfg()).parse_inbound(_event("add", [obj])) is None
+
+
+def test_a_non_string_non_object_item_is_dropped():
+    """A nested list (or any other non-string, non-dict item) is never `str()`-ed into a member."""
+    assert EvolutionChannel(_cfg()).parse_inbound(_event("add", [[1]])) is None
+
+
+def test_a_mix_of_string_and_object_keeps_both_in_order():
+    """A string stays verbatim; an object resolves to its phone JID; order is preserved."""
+    obj = {"id": BOB_LID, "phoneNumber": BOB, "lid": BOB_LID}
+    got = EvolutionChannel(_cfg()).parse_inbound(_event("add", [ALICE, obj]))
+    assert got.group_join.members == (JoinedMember(user_id=ALICE), JoinedMember(user_id=BOB))
+
+
+def test_a_string_participant_is_kept_byte_for_byte():
+    """The string path is unchanged: the id is the exact bytes that arrived, no normalization."""
+    got = EvolutionChannel(_cfg()).parse_inbound(_event("add", [ALICE]))
+    assert got.group_join.members[0].user_id == ALICE
+
+
 def test_a_messages_upsert_event_is_unaffected():
     """The new branch keys on the event name only, so a plain text message still parses as text."""
     upsert = {"event": "messages.upsert", "data": {

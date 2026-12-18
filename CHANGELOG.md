@@ -22,8 +22,12 @@
     are both "in" are not.
   - **WhatsApp** (Evolution, same switch): `group-participants.update` with `action == "add"`;
     `remove`/`promote`/`demote` are not a join. The event carries no display name, so `name` is
-    always `""`. The pure parser cannot know the bot's own JID (the same limit as `mentions_bot`),
-    so every added participant is surfaced verbatim and the host drops its own id.
+    always `""`. A participant arrives as a bare JID string (kept as-is) or, in this server
+    version, as an object (`{"id": "<lid>@lid", "phoneNumber": "<phone>@s.whatsapp.net", …}`); an
+    object yields the first of `phoneNumber`/`id` that is a phone JID (the same normalization the
+    group author passes), never its `repr`, and a `@lid`-only object drops. The pure parser cannot
+    know the bot's own JID (the same limit as `mentions_bot`), so every added member is surfaced by
+    their phone JID and the host drops its own id by its own phone number, not the `@lid`.
   - **`_ALLOWED_UPDATES` gains `chat_member`** and **`EVOLUTION_WEBHOOK_EVENTS` gains
     `GROUP_PARTICIPANTS_UPDATE`.** A bot/instance registered before 0.1.28 keeps its old
     subscription until its webhook is registered again (`setWebhook` / `webhook/set` REPLACE the
