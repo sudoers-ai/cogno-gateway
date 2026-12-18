@@ -59,7 +59,9 @@ await wa.send(room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mentio
 
 `send_typing(recipient, recording=True)` asks for the "recording audio" variant where the channel distinguishes it (Telegram `record_voice`, Evolution `recording`) — for a voice-note reply. The `False` return of a channel that has no typing surface is the signal a keepalive reads to **stop looping** rather than spin.
 
-## 1:1 by default — groups only on Telegram, only when the host opts in
+A long PRIVATE reply's chunks can also be spaced apart on the way out, so they read as typed rather than pasted at once — that is `ChunkPacing`, off by default; see [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#3-replying-outbound).
+
+## 1:1 by default — groups when the host opts in (Telegram and WhatsApp via Evolution)
 
 By default every adapter drops group traffic at parse (Telegram `group`/`supergroup`, Evolution
 `@g.us`, WhatsApp Cloud a message carrying a `group_id`), so a host only receives 1:1 messages.
