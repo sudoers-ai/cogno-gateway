@@ -235,6 +235,21 @@ a **visible image** on every channel (Telegram `sendPhoto`, WhatsApp `sendMedia`
 `mediatype: image`, Cloud API `type: image`); any other MIME — WebP included — or none goes as a
 document attachment.
 
+**An animation.** An `AnimationRef` in `media` is an item that plays without a tap, from its bytes (`data`)
+or its address (`url`):
+
+| Channel | How it goes | Bytes | Address | Caption |
+| --- | --- | --- | --- | --- |
+| WhatsApp (Evolution) | animated sticker (`sendSticker`) | animated WebP | `.gif`, `.webp` | none |
+| Telegram | `sendAnimation` | GIF, MP4 | `.gif`, `.mp4` | yes |
+| WhatsApp Cloud API, web | refused | | | |
+
+Anything outside the table is refused before any call, the message's text included, with
+`error="animation_unsupported"`, so the host can send something else in its place. The two channels
+share no byte format: keep both, or convert. WhatsApp clients are known to want a sticker square
+(512×512) and up to 500 KB; the adapter does not measure it, and the server accepts a larger one
+without saying the client will not play it.
+
 **A document's name and caption.** Set `MediaRef.filename`: the Evolution adapter sends it as
 `fileName`, which is what the recipient sees and what the server derives the file's type from. It
 is cleaned on the way out (last path segment only, no control characters, at most 120 characters with

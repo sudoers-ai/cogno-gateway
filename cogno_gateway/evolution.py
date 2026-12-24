@@ -32,6 +32,9 @@ from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.retry import post_with_retry
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
+    ANIMATION_UNSUPPORTED,
+    AnimationRef,
+    animation_kind,
     MAX_MENTIONS,
     ButtonReply,
     ChannelConfig,
@@ -142,6 +145,22 @@ def _document_name(media: MediaRef) -> str:
         path = (media.url or media.ref).split("?", 1)[0].split("#", 1)[0].lower()
         extension = next((e for e in _DOCUMENT_EXTENSIONS.values() if path.endswith(e)), ".bin")
     return (stem or "documento")[:_MAX_FILE_NAME - len(extension)].rstrip(_NAME_EDGES) + extension
+
+
+def _sticker_fields(media: AnimationRef) -> Optional[dict]:
+    """The ``sendSticker`` fields that make an animation MOVE, or ``None`` when this server
+    would deliver a still picture (or nothing) instead.
+
+    Evolution 2.3.7 converts what it is given to WebP and keeps the frames only when the TEXT of
+    ``sticker`` contains ``.gif`` or ``.webp``. An address has it; base64 never does, so bytes go
+    ready-made, as an animated WebP, with ``notConvertSticker``, which forwards them untouched. GIF
+    bytes are therefore refused: the server would flatten them to the first frame."""
+    kind = animation_kind(media)
+    if media.data:
+        if kind != "webp":
+            return None
+        return {"sticker": base64.b64encode(media.data).decode("ascii"), "notConvertSticker": True}
+    return {"sticker": media.url} if kind in ("gif", "webp") else None
 
 
 def _jid_user(jid: str) -> str:
@@ -690,6 +709,9 @@ class EvolutionChannel:
         # any HTTP rather than let WhatsApp decide. ``mentionsEveryOne`` is never sent (below).
         if len(message.mentions) > MAX_MENTIONS:
             raise ValueError("OutboundMessage.mentions must not exceed MAX_MENTIONS")
+        # Before any HTTP, so a refused animation leaves no half-message behind.
+        if any(isinstance(m, AnimationRef) and _sticker_fields(m) is None for m in message.media):
+            return SendResult(ok=False, error=ANIMATION_UNSUPPORTED)
         ids: list[str] = []
         # A hidden-phone sender arrives as `<digits>@lid` (not `@s.whatsapp.net`) — the bare
         # digits are NOT a phone number and don't route, so keep the full JID for those.
@@ -793,6 +815,15 @@ class EvolutionChannel:
                         headers=self._headers(), json={"number": number, "audio": audio_b64})
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
                 for m in message.media:
+                    if isinstance(m, AnimationRef):
+                        # An animated sticker: the one body this server version plays without a tap
+                        # (its ``sendMedia`` clears the GIF flag of a video). It takes no caption.
+                        resp = await self._post(client,
+                            f"{self._base}/message/sendSticker/{self._instance}",
+                            headers=self._headers(),
+                            json={"number": number, **(_sticker_fields(m) or {})})
+                        ids.append(str(resp.json().get("key", {}).get("id", "")))
+                        continue
                     # A JPEG or PNG goes out as a visible image; anything else as a document.
                     # A document carries its ``fileName`` (see ``_document_name``); an image never
                     # does: the server reads the picture's type from the bytes it downloads, and a

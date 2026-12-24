@@ -20,6 +20,8 @@ from typing import Mapping, Optional
 
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.types import (
+    ANIMATION_UNSUPPORTED,
+    AnimationRef,
     InboundMessage,
     MediaRef,
     MessageKind,
@@ -121,6 +123,9 @@ class WebChannel:
         if message.poll is not None:
             # The web widget has no poll surface; refuse rather than drop it (and emit nothing).
             return SendResult(ok=False, error="poll_unsupported")
+        if any(isinstance(m, AnimationRef) for m in message.media):
+            # The widget's dict has no animation field; refuse rather than send a plain link.
+            return SendResult(ok=False, error=ANIMATION_UNSUPPORTED)
         # No outbound call — the host returns this dict in the HTTP response.
         _ = self.serialize(recipient, message)
         return SendResult(ok=True)

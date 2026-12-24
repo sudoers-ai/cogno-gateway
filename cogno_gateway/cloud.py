@@ -43,6 +43,8 @@ from cogno_gateway.net import build_async_client
 from cogno_gateway.retry import post_with_retry
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
+    ANIMATION_UNSUPPORTED,
+    AnimationRef,
     ButtonReply,
     ChannelConfig,
     InboundMessage,
@@ -244,6 +246,9 @@ class WhatsAppCloudChannel:
         if message.poll is not None:
             # The official WhatsApp Cloud API has no poll message type; refuse, no HTTP.
             return SendResult(ok=False, error="poll_unsupported")
+        if any(isinstance(m, AnimationRef) for m in message.media):
+            # No animation surface in this adapter; refuse, no HTTP, rather than send a still.
+            return SendResult(ok=False, error=ANIMATION_UNSUPPORTED)
         ids: list[str] = []
         url = f"{self._base}/{self._phone_id}/messages"
         max_chars = self._cfg.max_chars or 600

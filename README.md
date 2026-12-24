@@ -36,6 +36,8 @@ To **read a poll vote**, a `kind=POLL_VOTE` message carries a `PollVote` in `pol
 
 To **send** media back, attach a `MediaRef` to `OutboundMessage(media=[...])`. A JPEG or PNG (the `cogno_gateway.IMAGE_MIMES` set) is delivered as a **visible image** on every channel — Telegram `sendPhoto`, WhatsApp `sendMedia` with `mediatype: image`, Cloud API `type: image` — so it shows inline in the chat rather than as a file to download. Any other MIME, WebP included, or a `MediaRef` with no MIME, still goes as a document. On WhatsApp via Evolution a document shows `MediaRef.filename` to the recipient; without one it gets a default for its type (`documento.pdf`), and on Telegram and WhatsApp its `caption` goes with it.
 
+To send an **animation** that plays by itself, attach an `AnimationRef(data=<bytes>)` or an `AnimationRef(url="https://…/file.gif")` the same way. WhatsApp via Evolution shows it as an animated sticker, with no caption (bytes must be an animated WebP; an address ends in `.gif` or `.webp`). Telegram uses `sendAnimation`, with the caption (a GIF or an MP4). Where it cannot play, the send returns `SendResult(ok=False, error="animation_unsupported")` with no outbound call.
+
 To **@-mention members** in a group reply, list them in `OutboundMessage(mentions=[Mention(user_id, label)])` and place each one's `channel.mention_token(user_id, label)` in the `text` — the host composes the text with the token and never writes an `@` by hand:
 
 ```python
