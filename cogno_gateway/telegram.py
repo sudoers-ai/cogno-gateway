@@ -24,6 +24,9 @@ from cogno_gateway.net import build_async_client
 from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
+    ANIMATION_UNSUPPORTED,
+    AnimationRef,
+    animation_kind,
     ButtonReply,
     ChannelConfig,
     GroupJoin,
@@ -73,6 +76,9 @@ _SECRET_HEADER = "x-telegram-bot-api-secret-token"
 #: ``poll_unsupported`` and no HTTP call (see :meth:`TelegramChannel._send_poll`) — never truncated,
 #: which would silently drop a real choice from the voter's ballot.
 _MAX_POLL_OPTIONS = 10
+# What ``sendAnimation`` plays (a GIF, or an MP4 without sound), as the file name and type each one
+# is uploaded with. An animated WebP is not among them.
+_ANIMATION_FILES = {"gif": ("animation.gif", "image/gif"), "mp4": ("animation.mp4", "video/mp4")}
 
 # The typing indicator (``send_typing``) is ephemeral and best-effort: a short timeout so it
 # never holds up the turn it runs beside, and no retry (a lost one is refreshed seconds later).
@@ -779,6 +785,10 @@ class TelegramChannel:
         above the poll branch so it guards that path too."""
         if len(message.mentions) > MAX_MENTIONS:
             raise ValueError("OutboundMessage.mentions must not exceed MAX_MENTIONS")
+        # Before any HTTP, so a refused animation leaves no half-message behind.
+        if any(isinstance(m, AnimationRef) and animation_kind(m) not in _ANIMATION_FILES
+               for m in message.media):
+            return SendResult(ok=False, error=ANIMATION_UNSUPPORTED)
         if message.poll is not None:
             return await self._send_poll(recipient, message)
         ids: list[str] = []
@@ -858,16 +868,32 @@ class TelegramChannel:
                                          "audio/ogg")})
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
                 for m in message.media:
-                    if image_mime(m.mime):
+                    if isinstance(m, AnimationRef) and m.data:
+                        form = {"chat_id": recipient}
+                        if m.caption:
+                            form["caption"] = m.caption
+                        name, mime = _ANIMATION_FILES[animation_kind(m)]
+                        resp = await self._post(
+                            client, f"{_API}/bot{self._token}/sendAnimation", data=form,
+                            files={"animation": (name, m.data, mime)})
+                    elif isinstance(m, AnimationRef):
+                        body = {"chat_id": recipient, "animation": m.url}
+                        if m.caption:
+                            body["caption"] = m.caption
+                        resp = await self._post(
+                            client, f"{_API}/bot{self._token}/sendAnimation", json=body)
+                    elif image_mime(m.mime):
                         body = {"chat_id": recipient, "photo": m.url or m.ref}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
                             client, f"{_API}/bot{self._token}/sendPhoto", json=body)
                     else:
+                        body = {"chat_id": recipient, "document": m.url or m.ref}
+                        if m.caption:
+                            body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendDocument",
-                            json={"chat_id": recipient, "document": m.url or m.ref})
+                            client, f"{_API}/bot{self._token}/sendDocument", json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
             except httpx.HTTPError as exc:
                 # The log line names what happened by CLASS and STATUS only, never by text the

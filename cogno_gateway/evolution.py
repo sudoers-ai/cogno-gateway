@@ -19,6 +19,8 @@ import base64
 import hmac
 import logging
 import math
+import re
+import unicodedata
 from typing import Mapping, Optional
 
 import httpx
@@ -30,6 +32,9 @@ from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
 from cogno_gateway.retry import post_with_retry
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import (
+    ANIMATION_UNSUPPORTED,
+    AnimationRef,
+    animation_kind,
     MAX_MENTIONS,
     ButtonReply,
     ChannelConfig,
@@ -80,6 +85,82 @@ def _str(value: object) -> str:
     never raises — the provider re-delivers a webhook that answers ``5xx``, so a parse must not
     throw on a shape it did not expect."""
     return value if isinstance(value, str) else ""
+
+
+# The extension a document name gets from its MIME. A closed table rather than ``mimetypes``: that
+# module also reads the machine's own files, so the same document would be named differently on two
+# hosts, and older Pythons know no OOXML type.
+_DOCUMENT_EXTENSIONS = {
+    "application/pdf": ".pdf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/zip": ".zip",
+    "text/csv": ".csv",
+    "text/plain": ".txt",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+}
+# A trailing ``.ext`` with at least one letter, so the ``.2`` of a "v1.2" is not taken for one.
+_HAS_EXTENSION = re.compile(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,8}\Z")
+
+_MAX_FILE_NAME = 120
+_NAME_EDGES = " .\u00a0"  # tabs and line breaks are control characters, already gone by then
+# Marks that reorder what is displayed, and so can disguise an extension.
+_BIDI_CONTROLS = frozenset("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _clean_file_name(name: str) -> tuple[str, str]:
+    """A file name somebody else may have written, as a safe ``(stem, extension)``.
+
+    Only the last path segment survives (``/`` and ``\\``), without control characters, line
+    separators, lone surrogates (not encodable) or bidirectional marks, without spaces or dots at
+    its edges, and at most ``_MAX_FILE_NAME`` long, extension included. ``("", "")`` when nothing
+    but an extension is left. An ordinary name, accents and inner spaces included, is unchanged."""
+    last = re.split(r"[/\\]", name)[-1]
+    last = "".join(c for c in last if c not in _BIDI_CONTROLS
+                   and unicodedata.category(c) not in ("Cc", "Cs", "Zl", "Zp")).rstrip(_NAME_EDGES)
+    found = _HAS_EXTENSION.search(last)
+    stem, extension = (last[:found.start()], found.group()) if found else (last, "")
+    stem = stem.lstrip(_NAME_EDGES)[:_MAX_FILE_NAME - len(extension)]
+    return (stem, extension) if stem else ("", "")
+
+
+def _document_name(media: MediaRef) -> str:
+    """The ``fileName`` of an outbound document: the host's own, cleaned by
+    :func:`_clean_file_name`, else a default for its type.
+
+    Evolution 2.3.7 names a document that comes without one after a fragment of the media URL, and
+    reads its MIME type from the NAME's extension alone, so a name with no extension is delivered
+    with an invalid type. Hence the result always ends in one: the name's own when it has it, else
+    the one of the MIME, else the one the URL shows, else ``.bin`` (a valid, generic type)."""
+    stem, extension = _clean_file_name(media.filename or "")
+    if extension:
+        return stem + extension
+    extension = _DOCUMENT_EXTENSIONS.get((media.mime or "").split(";", 1)[0].strip().lower(), "")
+    if not extension:
+        path = (media.url or media.ref).split("?", 1)[0].split("#", 1)[0].lower()
+        extension = next((e for e in _DOCUMENT_EXTENSIONS.values() if path.endswith(e)), ".bin")
+    return (stem or "documento")[:_MAX_FILE_NAME - len(extension)].rstrip(_NAME_EDGES) + extension
+
+
+def _sticker_fields(media: AnimationRef) -> Optional[dict]:
+    """The ``sendSticker`` fields that make an animation MOVE, or ``None`` when this server
+    would deliver a still picture (or nothing) instead.
+
+    Evolution 2.3.7 converts what it is given to WebP and keeps the frames only when the TEXT of
+    ``sticker`` contains ``.gif`` or ``.webp``. An address has it; base64 never does, so bytes go
+    ready-made, as an animated WebP, with ``notConvertSticker``, which forwards them untouched. GIF
+    bytes are therefore refused: the server would flatten them to the first frame."""
+    kind = animation_kind(media)
+    if media.data:
+        if kind != "webp":
+            return None
+        return {"sticker": base64.b64encode(media.data).decode("ascii"), "notConvertSticker": True}
+    return {"sticker": media.url} if kind in ("gif", "webp") else None
 
 
 def _jid_user(jid: str) -> str:
@@ -269,7 +350,8 @@ class EvolutionChannel:
             sub = sub if isinstance(sub, dict) else {}
             return mk(_MEDIA_TYPES[msg_type], text=_str(sub.get("caption")),
                       media=MediaRef(ref=message_id, mime=_str(sub.get("mimetype")),
-                                     url=_str(sub.get("url"))))
+                                     url=_str(sub.get("url")),
+                                     filename=_str(sub.get("fileName"))))
         if msg_type in ("", "unknown"):
             return None  # nothing a person "said" (a messageContextInfo-only upsert)
         return mk(MessageKind.UNKNOWN)
@@ -388,7 +470,8 @@ class EvolutionChannel:
             sub = msg.get(msg_type, {}) or {}
             return mk(_MEDIA_TYPES[msg_type], text=sub.get("caption", ""),
                       media=MediaRef(ref=message_id, mime=sub.get("mimetype", ""),
-                                     url=sub.get("url", "")))
+                                     url=sub.get("url", ""),
+                                     filename=_str(sub.get("fileName"))))
         return mk(MessageKind.UNKNOWN)
 
     # ── group chats (0.1.28): members joined a room ───────────────────────────────────
@@ -626,6 +709,9 @@ class EvolutionChannel:
         # any HTTP rather than let WhatsApp decide. ``mentionsEveryOne`` is never sent (below).
         if len(message.mentions) > MAX_MENTIONS:
             raise ValueError("OutboundMessage.mentions must not exceed MAX_MENTIONS")
+        # Before any HTTP, so a refused animation leaves no half-message behind.
+        if any(isinstance(m, AnimationRef) and _sticker_fields(m) is None for m in message.media):
+            return SendResult(ok=False, error=ANIMATION_UNSUPPORTED)
         ids: list[str] = []
         # A hidden-phone sender arrives as `<digits>@lid` (not `@s.whatsapp.net`) — the bare
         # digits are NOT a phone number and don't route, so keep the full JID for those.
@@ -729,16 +815,28 @@ class EvolutionChannel:
                         headers=self._headers(), json={"number": number, "audio": audio_b64})
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
                 for m in message.media:
+                    if isinstance(m, AnimationRef):
+                        # An animated sticker: the one body this server version plays without a tap
+                        # (its ``sendMedia`` clears the GIF flag of a video). It takes no caption.
+                        resp = await self._post(client,
+                            f"{self._base}/message/sendSticker/{self._instance}",
+                            headers=self._headers(),
+                            json={"number": number, **(_sticker_fields(m) or {})})
+                        ids.append(str(resp.json().get("key", {}).get("id", "")))
+                        continue
                     # A JPEG or PNG goes out as a visible image; anything else as a document.
-                    # Only the ``mediatype`` differs: the server reads the picture's type from the
-                    # bytes it downloads, and a file name would make it re-derive the type from the
-                    # name instead. The DOCUMENT body is byte-identical to before.
+                    # A document carries its ``fileName`` (see ``_document_name``); an image never
+                    # does: the server reads the picture's type from the bytes it downloads, and a
+                    # file name would make it re-derive the type from the name instead.
+                    is_image = bool(image_mime(m.mime))
+                    media_body = {"number": number, "media": m.url or m.ref,
+                                  "mediatype": "image" if is_image else "document",
+                                  "caption": m.caption}
+                    if not is_image:
+                        media_body["fileName"] = _document_name(m)
                     resp = await self._post(client,
                         f"{self._base}/message/sendMedia/{self._instance}",
-                        headers=self._headers(),
-                        json={"number": number, "media": m.url or m.ref,
-                              "mediatype": "image" if image_mime(m.mime) else "document",
-                              "caption": m.caption})
+                        headers=self._headers(), json=media_body)
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
             except httpx.HTTPError as exc:
                 logger.warning("channel=whatsapp event=send_failed sent=%d error=%s", len(ids), exc)

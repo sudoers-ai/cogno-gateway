@@ -136,8 +136,44 @@ class MediaRef:
     ref: str = ""          # provider file_id / media key (empty for outbound-by-URL)
     mime: str = ""
     caption: str = ""
-    filename: str = ""
+    filename: str = ""     # a document's file name; outbound, Evolution shows it to the recipient
     url: str = ""          # direct URL when the provider gives one (else via fetch_media)
+
+@dataclass
+class AnimationRef(MediaRef):
+    """An OUTBOUND item that must play by itself: put it in ``OutboundMessage.media``.
+
+    Its file is ``data`` (the bytes) when set, else ``url``. The type is the mark, never deduced
+    from a MIME: a GIF in a plain :class:`MediaRef` is still a document. A channel that cannot play
+    it refuses the WHOLE message with ``error=ANIMATION_UNSUPPORTED`` before any call; see
+    :func:`animation_kind` for the formats. No adapter parses one, so what an inbound message
+    carries is unchanged."""
+
+    data: bytes = field(default=b"", repr=False)   # the file itself, kept out of the repr
+
+
+#: :attr:`SendResult.error` of a message refused because its :class:`AnimationRef` cannot play there.
+ANIMATION_UNSUPPORTED = "animation_unsupported"
+
+_ANIMATION_EXTENSIONS = {".gif": "gif", ".webp": "webp", ".mp4": "mp4"}
+
+
+def animation_kind(media: AnimationRef) -> str:
+    """The format of an animation: ``"gif"``, ``"webp"``, ``"mp4"``, or ``""`` when it is
+    none of them.
+
+    Bytes are read by their signature, never by the MIME the caller declared; a WebP whose header
+    does not say it is animated is ``""``, while the frames of a GIF are not counted. An address is
+    read by the extension of its path."""
+    data = media.data
+    if data:
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "gif"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "webp" if data[12:16] == b"VP8X" and data[20:21] and data[20] & 0x02 else ""
+        return "mp4" if data[4:8] == b"ftyp" else ""
+    path = media.url.split("#", 1)[0].split("?", 1)[0].lower()
+    return next((k for ext, k in _ANIMATION_EXTENSIONS.items() if path.endswith(ext)), "")
 
 
 @dataclass
@@ -504,7 +540,8 @@ def label_mention_token(user_id: str, label: str) -> str:
 class OutboundMessage:
     """A reply to send back. ``audio`` carries voice-note bytes (e.g. from a
     cogno-vox TTS); ``media`` carries files to attach: a JPEG or PNG
-    (``IMAGE_MIMES``) goes as a visible image, anything else as a document."""
+    (``IMAGE_MIMES``) goes as a visible image, an :class:`AnimationRef` as
+    an animation, anything else as a document."""
 
     text: str = ""
     audio: Optional[bytes] = None

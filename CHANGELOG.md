@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
+  with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
+  the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.
+  - **WhatsApp** (Evolution): `sendSticker`, an animated sticker, which has no caption. An address
+    must end in `.gif` or `.webp`. Bytes must already be an animated WebP and go in base64 with
+    `notConvertSticker`: Evolution 2.3.7 recognizes an animation only by the text of an address, so
+    it would flatten base64 GIF bytes to a still picture. Its `sendMedia` clears the GIF flag of a
+    video, hence the sticker.
+  - **Telegram**: `sendAnimation`, a GIF or an MP4, with its caption; bytes are uploaded.
+  - **A channel that cannot play the item refuses the whole message** with
+    `error="animation_unsupported"` (`ANIMATION_UNSUPPORTED`) before any call: the Cloud API and web
+    adapters always, the other two for a format they would not animate. `animation_kind` tells a
+    host the format of an item beforehand.
+
+### Fixed
+- **A document sent through Evolution carries its file name.** The `sendMedia` body of a document now
+  has a `fileName`, from `MediaRef.filename`. Without one, Evolution 2.3.7 named the file after a
+  fragment of the media URL and, since it reads the type from the name's extension, delivered it with
+  an invalid MIME type. An empty name gets a default for the type (`documento.pdf`), and a name with
+  no extension gets the one of its MIME. The name is cleaned first: no path, no control characters,
+  no spaces or dots at its edges, at most 120 characters with the extension kept. The body of an
+  IMAGE is unchanged, byte for byte.
+- **The name of a received document reaches `MediaRef.filename` on Evolution**, in both
+  `parse_inbound` and `parse_own_message`; it was dropped. Absent or malformed, it is `""`.
+- **A document sent to Telegram carries its caption**, as a photo already did; it was dropped.
+
 ## 0.1.28 — 2026-12-17
 
 ### Added

@@ -8,7 +8,7 @@ request body each adapter built.
 
 G1–G3 measure the behaviour through ``send`` ALONE and never import ``image_mime``, so the
 red-on-base is a behavioural one (the body still says ``document``), not an ``ImportError``. The
-controls pin the document path unchanged, byte for byte, and WebP staying a document.
+controls pin the document body of each adapter (keys and order), and WebP staying a document.
 
 URLs are synthetic (``*.invalid``) and captions carry an invented, rare name so no real figure can
 hide in a fixture.
@@ -56,9 +56,9 @@ def _calls(fake, substr):
 
 
 # ── G1: Evolution sends an image as sendMedia mediatype=image ────────────────
-# Only the ``mediatype`` changes: the body keeps the SAME four keys as a document send, so no
-# ``mimetype`` and no ``fileName`` are added — even when the MediaRef carries a filename. The
-# server reads the picture's type from the bytes, and a filename would make it re-derive it.
+# The image body has four keys, with no ``mimetype`` and no ``fileName`` (a document has one) — even
+# when the MediaRef carries a filename. The server reads the picture's type from the bytes, and a
+# filename would make it re-derive it.
 async def test_g1_evolution_image_goes_as_image_mediatype(fake_httpx):
     fake_httpx.routes = {"/sendMedia/": FakeResponse({"key": {"id": "IMG1"}})}
     await _evo().send(_EVO_TO, OutboundMessage(
@@ -153,26 +153,27 @@ async def test_g5_cloud_image_failure_is_reported(fake_httpx):
     assert res.error
 
 
-# ── C1: the DOCUMENT body is byte-identical to the base (keys and order) ─────
+# ── C1: the DOCUMENT body is pinned (keys and order); its name: test_document_filename.py ──
 @pytest.mark.parametrize("mime", ["", "application/pdf"])
-async def test_c1_evolution_document_body_unchanged(fake_httpx, mime):
+async def test_c1_evolution_document_body(fake_httpx, mime):
     fake_httpx.routes = {"/sendMedia/": FakeResponse({"key": {"id": "doc-1"}})}
     await _evo().send(_EVO_TO, OutboundMessage(
         media=[MediaRef(url="https://media.example.invalid/doc.pdf", mime=mime, caption=_CAP)]))
     body = body_of(_calls(fake_httpx, "sendMedia")[0])
     expected = {"number": "5511", "media": "https://media.example.invalid/doc.pdf",
-                "mediatype": "document", "caption": _CAP}
+                "mediatype": "document", "caption": _CAP, "fileName": "documento.pdf"}
     assert body == expected
     assert list(body.keys()) == list(expected.keys())
 
 
 @pytest.mark.parametrize("mime", ["", "application/pdf"])
-async def test_c1_telegram_document_body_unchanged(fake_httpx, mime):
+async def test_c1_telegram_document_body(fake_httpx, mime):
     await _tg().send(_TG_TO, OutboundMessage(
         media=[MediaRef(url="https://media.example.invalid/doc.pdf", mime=mime, caption=_CAP)]))
     assert _calls(fake_httpx, "sendPhoto") == []
     body = body_of(_calls(fake_httpx, "sendDocument")[0])
-    expected = {"chat_id": _TG_TO, "document": "https://media.example.invalid/doc.pdf"}
+    expected = {"chat_id": _TG_TO, "document": "https://media.example.invalid/doc.pdf",
+                "caption": _CAP}
     assert body == expected
     assert list(body.keys()) == list(expected.keys())
 
