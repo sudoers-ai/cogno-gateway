@@ -129,3 +129,38 @@ async def test_telegram_document_carries_its_caption(fake_httpx, caption):
     body = body_of([c for c in fake_httpx.calls if "/sendDocument" in c["url"]][0])
     expected = {"chat_id": "42", "document": _URL}
     assert body == ({**expected, "caption": caption} if caption else expected)
+
+
+# ── outbound: a name somebody else wrote is cleaned first ────────────────────
+@pytest.mark.parametrize("filename, expected", [
+    ("../../etc/x.pdf", "x.pdf"),
+    ("C:\\tmp\\x.pdf", "x.pdf"),
+    ("/srv/files/Invented report", "Invented report.pdf"),   # the extension rule still follows
+    ("folder/", "documento.pdf"),
+    ("Invented\r\n report\x00\x1b\x7f.pdf", "Invented report.pdf"),
+    ("Invented report.pdf\n", "Invented report.pdf"),
+    ("Invented\u2028 \u202efdp.exe.pdf", "Invented fdp.exe.pdf"),   # line separator, bidi override
+    ("Invented\ud800 report.pdf", "Invented report.pdf"),    # a lone surrogate cannot be encoded
+    (" ..Invented report.pdf. ", "Invented report.pdf"),
+    (" \t\n ", "documento.pdf"),
+    ("...", "documento.pdf"),
+    (".pdf", "documento.pdf"),
+    ("../.pdf", "documento.pdf"),
+    ("a" * 200 + ".docx", "a" * 115 + ".docx"),
+    ("a" * 200, "a" * 116 + ".pdf"),
+])
+async def test_the_name_is_cleaned(fake_httpx, filename, expected):
+    body = await _evo_body(fake_httpx, MediaRef(
+        url=_URL, mime="application/pdf", filename=filename))
+    assert body["fileName"] == expected
+    assert len(body["fileName"]) <= 120
+
+
+@pytest.mark.parametrize("filename", [
+    "Relatório de março – versão final (2).pdf",
+    "a" * 116 + ".pdf",
+])
+async def test_an_ordinary_name_goes_out_as_it_is(fake_httpx, filename):
+    body = await _evo_body(fake_httpx, MediaRef(
+        url=_URL, mime="application/pdf", filename=filename))
+    assert body["fileName"] == filename

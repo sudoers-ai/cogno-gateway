@@ -20,6 +20,7 @@ import hmac
 import logging
 import math
 import re
+import unicodedata
 from typing import Mapping, Optional
 
 import httpx
@@ -103,22 +104,44 @@ _DOCUMENT_EXTENSIONS = {
 # A trailing ``.ext`` with at least one letter, so the ``.2`` of a "v1.2" is not taken for one.
 _HAS_EXTENSION = re.compile(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,8}\Z")
 
+_MAX_FILE_NAME = 120
+_NAME_EDGES = " .\u00a0"  # tabs and line breaks are control characters, already gone by then
+# Marks that reorder what is displayed, and so can disguise an extension.
+_BIDI_CONTROLS = frozenset("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _clean_file_name(name: str) -> tuple[str, str]:
+    """A file name somebody else may have written, as a safe ``(stem, extension)``.
+
+    Only the last path segment survives (``/`` and ``\\``), without control characters, line
+    separators, lone surrogates (not encodable) or bidirectional marks, without spaces or dots at
+    its edges, and at most ``_MAX_FILE_NAME`` long, extension included. ``("", "")`` when nothing
+    but an extension is left. An ordinary name, accents and inner spaces included, is unchanged."""
+    last = re.split(r"[/\\]", name)[-1]
+    last = "".join(c for c in last if c not in _BIDI_CONTROLS
+                   and unicodedata.category(c) not in ("Cc", "Cs", "Zl", "Zp")).rstrip(_NAME_EDGES)
+    found = _HAS_EXTENSION.search(last)
+    stem, extension = (last[:found.start()], found.group()) if found else (last, "")
+    stem = stem.lstrip(_NAME_EDGES)[:_MAX_FILE_NAME - len(extension)]
+    return (stem, extension) if stem else ("", "")
+
 
 def _document_name(media: MediaRef) -> str:
-    """The ``fileName`` of an outbound document: the host's own, else a default for its type.
+    """The ``fileName`` of an outbound document: the host's own, cleaned by
+    :func:`_clean_file_name`, else a default for its type.
 
     Evolution 2.3.7 names a document that comes without one after a fragment of the media URL, and
     reads its MIME type from the NAME's extension alone, so a name with no extension is delivered
     with an invalid type. Hence the result always ends in one: the name's own when it has it, else
     the one of the MIME, else the one the URL shows, else ``.bin`` (a valid, generic type)."""
-    name = (media.filename or "").strip()
-    if name and _HAS_EXTENSION.search(name):
-        return name
+    stem, extension = _clean_file_name(media.filename or "")
+    if extension:
+        return stem + extension
     extension = _DOCUMENT_EXTENSIONS.get((media.mime or "").split(";", 1)[0].strip().lower(), "")
     if not extension:
         path = (media.url or media.ref).split("?", 1)[0].split("#", 1)[0].lower()
         extension = next((e for e in _DOCUMENT_EXTENSIONS.values() if path.endswith(e)), ".bin")
-    return (name or "documento") + extension
+    return (stem or "documento")[:_MAX_FILE_NAME - len(extension)].rstrip(_NAME_EDGES) + extension
 
 
 def _jid_user(jid: str) -> str:

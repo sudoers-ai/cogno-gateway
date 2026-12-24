@@ -7,7 +7,9 @@
   has a `fileName`, from `MediaRef.filename`. Without one, Evolution 2.3.7 named the file after a
   fragment of the media URL and, since it reads the type from the name's extension, delivered it with
   an invalid MIME type. An empty name gets a default for the type (`documento.pdf`), and a name with
-  no extension gets the one of its MIME. The body of an IMAGE is unchanged, byte for byte.
+  no extension gets the one of its MIME. The name is cleaned first: no path, no control characters,
+  no spaces or dots at its edges, at most 120 characters with the extension kept. The body of an
+  IMAGE is unchanged, byte for byte.
 - **The name of a received document reaches `MediaRef.filename` on Evolution**, in both
   `parse_inbound` and `parse_own_message`; it was dropped. Absent or malformed, it is `""`.
 - **A document sent to Telegram carries its caption**, as a photo already did; it was dropped.

@@ -236,8 +236,9 @@ a **visible image** on every channel (Telegram `sendPhoto`, WhatsApp `sendMedia`
 document attachment.
 
 **A document's name and caption.** Set `MediaRef.filename`: the Evolution adapter sends it as
-`fileName`, which is what the recipient sees and what the server derives the file's type from. Left
-empty, the adapter sends a default for the MIME (`documento.pdf`, `documento.xlsx`, …;
+`fileName`, which is what the recipient sees and what the server derives the file's type from. It
+is cleaned on the way out (last path segment only, no control characters, at most 120 characters with
+the extension kept). Left empty, the adapter sends a default for the MIME (`documento.pdf`, `documento.xlsx`, …;
 `documento.bin` when neither the MIME nor the URL says what it is), and a name with no extension gets
 the one of its MIME. Telegram takes no name for a document sent by URL, and the Cloud adapter does
 not send one. `caption` goes with the document on all three. Inbound, `media.filename` is the name
