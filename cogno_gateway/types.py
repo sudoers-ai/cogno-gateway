@@ -136,7 +136,7 @@ class MediaRef:
     ref: str = ""          # provider file_id / media key (empty for outbound-by-URL)
     mime: str = ""
     caption: str = ""
-    filename: str = ""
+    filename: str = ""     # a document's file name; outbound, Evolution shows it to the recipient
     url: str = ""          # direct URL when the provider gives one (else via fetch_media)
 
 

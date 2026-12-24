@@ -214,7 +214,10 @@ from cogno_gateway import OutboundMessage, MediaRef
 await channel.send(msg.sender, OutboundMessage(text=reply_text))               # text (auto-chunked)
 await channel.send(msg.sender, OutboundMessage(audio=tts_bytes,                # voice note (vox TTS)
                                                audio_format="opus"))
-await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/file.pdf")]))
+await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/file.pdf",   # document
+                                                               mime="application/pdf",
+                                                               filename="report.pdf",
+                                                               caption="The report")]))
 await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/chart.png",  # visible image
                                                                mime="image/png")]))
 await channel.send(msg.sender, OutboundMessage(reaction=Reaction("👍", msg.message_id)))
@@ -230,7 +233,15 @@ await channel.send(msg.sender, OutboundMessage(text="Confirmar agendamento?",
 A `MediaRef` whose `mime` is in `cogno_gateway.IMAGE_MIMES` (`image/jpeg`, `image/png`) is sent as
 a **visible image** on every channel (Telegram `sendPhoto`, WhatsApp `sendMedia` with
 `mediatype: image`, Cloud API `type: image`); any other MIME — WebP included — or none goes as a
-document attachment, as before.
+document attachment.
+
+**A document's name and caption.** Set `MediaRef.filename`: the Evolution adapter sends it as
+`fileName`, which is what the recipient sees and what the server derives the file's type from. Left
+empty, the adapter sends a default for the MIME (`documento.pdf`, `documento.xlsx`, …;
+`documento.bin` when neither the MIME nor the URL says what it is), and a name with no extension gets
+the one of its MIME. Telegram takes no name for a document sent by URL, and the Cloud adapter does
+not send one. `caption` goes with the document on all three. Inbound, `media.filename` is the name
+the person's document arrived with — their text, so never a log value or a path as it stands.
 
 **Reacting in a group (0.1.26).** A 1:1 reaction needs only `emoji` + `target_message_id`. A
 **group** reaction needs the author of the message being reacted to: pass it as `Reaction.author`,

@@ -19,6 +19,7 @@ import base64
 import hmac
 import logging
 import math
+import re
 from typing import Mapping, Optional
 
 import httpx
@@ -80,6 +81,44 @@ def _str(value: object) -> str:
     never raises — the provider re-delivers a webhook that answers ``5xx``, so a parse must not
     throw on a shape it did not expect."""
     return value if isinstance(value, str) else ""
+
+
+# The extension a document name gets from its MIME. A closed table rather than ``mimetypes``: that
+# module also reads the machine's own files, so the same document would be named differently on two
+# hosts, and older Pythons know no OOXML type.
+_DOCUMENT_EXTENSIONS = {
+    "application/pdf": ".pdf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/zip": ".zip",
+    "text/csv": ".csv",
+    "text/plain": ".txt",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+}
+# A trailing ``.ext`` with at least one letter, so the ``.2`` of a "v1.2" is not taken for one.
+_HAS_EXTENSION = re.compile(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,8}\Z")
+
+
+def _document_name(media: MediaRef) -> str:
+    """The ``fileName`` of an outbound document: the host's own, else a default for its type.
+
+    Evolution 2.3.7 names a document that comes without one after a fragment of the media URL, and
+    reads its MIME type from the NAME's extension alone, so a name with no extension is delivered
+    with an invalid type. Hence the result always ends in one: the name's own when it has it, else
+    the one of the MIME, else the one the URL shows, else ``.bin`` (a valid, generic type)."""
+    name = (media.filename or "").strip()
+    if name and _HAS_EXTENSION.search(name):
+        return name
+    extension = _DOCUMENT_EXTENSIONS.get((media.mime or "").split(";", 1)[0].strip().lower(), "")
+    if not extension:
+        path = (media.url or media.ref).split("?", 1)[0].split("#", 1)[0].lower()
+        extension = next((e for e in _DOCUMENT_EXTENSIONS.values() if path.endswith(e)), ".bin")
+    return (name or "documento") + extension
 
 
 def _jid_user(jid: str) -> str:
@@ -269,7 +308,8 @@ class EvolutionChannel:
             sub = sub if isinstance(sub, dict) else {}
             return mk(_MEDIA_TYPES[msg_type], text=_str(sub.get("caption")),
                       media=MediaRef(ref=message_id, mime=_str(sub.get("mimetype")),
-                                     url=_str(sub.get("url"))))
+                                     url=_str(sub.get("url")),
+                                     filename=_str(sub.get("fileName"))))
         if msg_type in ("", "unknown"):
             return None  # nothing a person "said" (a messageContextInfo-only upsert)
         return mk(MessageKind.UNKNOWN)
@@ -388,7 +428,8 @@ class EvolutionChannel:
             sub = msg.get(msg_type, {}) or {}
             return mk(_MEDIA_TYPES[msg_type], text=sub.get("caption", ""),
                       media=MediaRef(ref=message_id, mime=sub.get("mimetype", ""),
-                                     url=sub.get("url", "")))
+                                     url=sub.get("url", ""),
+                                     filename=_str(sub.get("fileName"))))
         return mk(MessageKind.UNKNOWN)
 
     # ── group chats (0.1.28): members joined a room ───────────────────────────────────
@@ -730,15 +771,18 @@ class EvolutionChannel:
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
                 for m in message.media:
                     # A JPEG or PNG goes out as a visible image; anything else as a document.
-                    # Only the ``mediatype`` differs: the server reads the picture's type from the
-                    # bytes it downloads, and a file name would make it re-derive the type from the
-                    # name instead. The DOCUMENT body is byte-identical to before.
+                    # A document carries its ``fileName`` (see ``_document_name``); an image never
+                    # does: the server reads the picture's type from the bytes it downloads, and a
+                    # file name would make it re-derive the type from the name instead.
+                    is_image = bool(image_mime(m.mime))
+                    media_body = {"number": number, "media": m.url or m.ref,
+                                  "mediatype": "image" if is_image else "document",
+                                  "caption": m.caption}
+                    if not is_image:
+                        media_body["fileName"] = _document_name(m)
                     resp = await self._post(client,
                         f"{self._base}/message/sendMedia/{self._instance}",
-                        headers=self._headers(),
-                        json={"number": number, "media": m.url or m.ref,
-                              "mediatype": "image" if image_mime(m.mime) else "document",
-                              "caption": m.caption})
+                        headers=self._headers(), json=media_body)
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
             except httpx.HTTPError as exc:
                 logger.warning("channel=whatsapp event=send_failed sent=%d error=%s", len(ids), exc)
