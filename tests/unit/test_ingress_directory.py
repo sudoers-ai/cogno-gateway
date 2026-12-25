@@ -39,12 +39,21 @@ async def test_a_number_is_found_however_it_is_written(directory):
     assert isinstance(store, ChannelIdentityStore)
     assert await store.get("garden", "WhatsApp", JID) is ROSE
     assert await store.get("garden", "whatsapp", NUMBER) is ROSE
+    assert await store.get("garden", "whatsapp", JID.replace("@", ":4@")) is ROSE
+
+
+async def test_a_stored_id_nobody_can_read_does_not_hide_the_others(directory):
+    unclear = Contact(user_id=f"{NUMBER}/{NUMBER}", extra={"provider": "whatsapp"})
+    store = DirectoryChannelIdentityStore(Directory(garden=[unclear, ROSE]))
+    assert await store.get("garden", "whatsapp", NUMBER) is ROSE
+    assert await store.get("garden", "whatsapp", unclear.user_id) is unclear           # to the letter
 
 
 @pytest.mark.parametrize("relaxed", [False, True])
 async def test_somebody_nobody_knows_is_not_a_contact(directory, relaxed):
     store = DirectoryChannelIdentityStore(directory, match_unstamped=relaxed)
-    for sender in ("447700900124", "900123", "77@lid", "+", "somebody"):
+    for sender in ("447700900124", "900123", "77@lid", "+", "somebody", f"crm-{NUMBER}", f"{NUMBER}@lid",
+                   f"US.{NUMBER}", f"{NUMBER}:4", "44770090012:3" + JID[len(NUMBER):]):
         assert await store.get("garden", "whatsapp", sender) is None
     for sender in ("+7700", "77 00", " 7700", "770"):          # only WhatsApp writes one id several ways
         assert await store.get("garden", "telegram", sender) is None

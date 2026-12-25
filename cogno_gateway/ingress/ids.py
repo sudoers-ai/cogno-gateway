@@ -14,11 +14,23 @@ differently would orphan every stored conversation. ``tests/unit/test_ingress_id
 separator where another part begins, could read as somebody else's key. Those raise :class:`AmbiguousId`,
 which names the part and never its value. The sender of a web widget is chosen by the browser, which is why
 this is checked here and not left to the caller.
+
+**One key is not one person.** A key is as good as the id it is made of. The spellings of ONE WhatsApp number
+with its country code meet in one key; a person the provider knows by two ids has two keys, and nothing here
+can tell that they are the same:
+
+* a number and the opaque id that hides it (``<id>@lid``, or the ``US.<id>`` of the Cloud API);
+* a Brazilian mobile number with and without the ninth digit;
+* a number written without its country code, or with ``00`` or ``(0)`` in it.
+
+A host that knows two ids are one person joins them itself, and passes the one it chose.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
+from contextlib import suppress
 from typing import Callable, Optional
 
 __all__ = [
@@ -63,16 +75,23 @@ CLOUD_API_PROVIDERS = frozenset({"whatsapp_cloud", "cloud", "meta"})
 #: What a group key carries between the channel family and the room, and no 1:1 key does.
 GROUP_SESSION_MARK = ":g:"
 
-#: Digits and what people type around them. Anything else is not a phone number, and is left as it came:
-#: taking the digits out of an opaque id would turn it into another one.
-_PHONE_LIKE = re.compile(r"[\d\s+()\-.]+")
-_NOT_DIGITS = re.compile(r"\D")
+#: What ends the user part of a WhatsApp address: the agent and the linked device it was sent from. They are
+#: numbers, and none of their digits is of the phone.
+_DEVICE = re.compile(r"(?:(?<=\d)_\d+)?(?::\d+)?\Z")
+#: What people and address books write around the digits of a phone, by Unicode category: spaces, brackets,
+#: dashes, and the invisible direction marks that a copied number brings along. Besides ``+`` and ``.``.
+_AROUND_DIGITS = frozenset({"Zs", "Ps", "Pe", "Pd", "Cf"})
+#: The most digits a phone number has, country code included.
+_LONGEST_PHONE = 15
+#: A user id of the Cloud API, ``US.<id>``. Its letters may differ by case alone.
+_SCOPED_ID = re.compile(r"[A-Z]{2}(?:\.[A-Za-z0-9]+)+")
 #: A column, or ``table.column``: the only thing interpolated into SQL here.
 _SQL_COLUMN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
 
 
 class AmbiguousId(ValueError):
-    """A part that would let two conversations share one key. Says which part, never what it held."""
+    """A part that would let two conversations share one key, or that names nobody for certain. Says which
+    part, never what it held."""
 
 
 # ── channels ───────────────────────────────────────────────────────────────────
@@ -94,44 +113,74 @@ def canonical_provider(value: str) -> str:
 
 
 # ── people ────────────────────────────────────────────────────────────────────
-def normalize_whatsapp_id(value: str) -> str:
-    """One form for the ways a WhatsApp contact is written: a phone JID, ``+44 7700 …`` and bare digits all
-    become the digits.
+def _phone(text: str, marks: str = "+.") -> "Optional[str]":
+    """The digits of a phone number as people write it, or ``None`` for a text that is not one: it has a
+    letter, or no digit, or the sign of a group id in front.
 
-    An id that is not a phone (``<id>@lid``, ``@username``) is matched as it is, in lower case: its digits
-    are not a number anybody can be reached at."""
+    Raises :class:`AmbiguousId` for digits that something else keeps apart (``:``, ``/``, ``,``), and for
+    more of them than a phone has: two numbers, or a number and something that is not of it."""
+    digits = "".join(c for c in text if c.isdecimal())
+    if not digits or any(c.isalpha() for c in text) or unicodedata.category(text[0]) == "Pd":
+        return None
+    if digits != text and (len(digits) > _LONGEST_PHONE or not all(
+            c.isdecimal() or c.isspace() or c in marks or unicodedata.category(c) in _AROUND_DIGITS
+            for c in text)):
+        raise AmbiguousId("the sender is not one phone number")
+    return digits
+
+
+def normalize_whatsapp_id(value: str) -> str:
+    """One form for the ways a WhatsApp contact is written: a phone JID, whatever device it was sent from,
+    ``+44 7700 …`` and bare digits all become the digits.
+
+    What is not a phone keeps its form, because its digits are not a number anybody can be reached at: an
+    opaque ``<id>@lid`` (without the device), a ``@username`` and an id with a letter in it, in lower case,
+    and the Cloud API's ``US.<id>`` to the letter. Raises :class:`AmbiguousId` for what cannot be read as
+    one contact: nothing is guessed out of it."""
     text = (value or "").strip()
     low = text.lower()
-    if "@" in low and not low.endswith("@s.whatsapp.net"):
+    user, at, host = low.rpartition("@")
+    if at and host in ("s.whatsapp.net", "lid"):
+        user = _DEVICE.sub("", user, count=1)
+        if not user:
+            raise AmbiguousId("the sender is blank")
+        # A program writes an address, so a "." there is not punctuation: it may begin the agent's number.
+        phone = _phone(user, marks="+") if host != "lid" else None
+        return phone or f"{user}@{host}"
+    if at:
         return low
-    return _NOT_DIGITS.sub("", text) or low
+    return (_phone(text) if text else None) or (text if _SCOPED_ID.fullmatch(text) else low)
 
 
 def same_whatsapp_id(a: str, b: str) -> bool:
-    """Whether two WhatsApp ids name the same contact. A blank one names nobody."""
-    left = normalize_whatsapp_id(a)
-    return bool(left) and left == normalize_whatsapp_id(b)
+    """Whether two WhatsApp ids name the same contact. A blank or an ambiguous one names nobody."""
+    try:
+        left = normalize_whatsapp_id(a)
+        return bool(left) and left == normalize_whatsapp_id(b)
+    except AmbiguousId:
+        return False
 
 
 def canonical_sender_id(provider_or_channel: str, sender: str) -> str:
-    """The one spelling of a sender that goes into a key. Only WhatsApp writes one person several ways
-    (:func:`normalize_whatsapp_id`); every other id, and anything that is not shaped like a phone, is
-    returned as it came."""
+    """The one spelling of a sender that goes into a key. Only WhatsApp writes one contact several ways
+    (:func:`normalize_whatsapp_id`, which may raise :class:`AmbiguousId`); every other id, and anything that
+    is neither a phone nor an address, is returned as it came."""
     if not sender or channel_family(provider_or_channel) != "whatsapp":
         return sender
-    if sender.startswith("-"):
-        return sender           # the sign of a Telegram group id, not punctuation around a phone
-    if "@" not in sender and not _PHONE_LIKE.fullmatch(sender):
+    text = sender.strip()
+    if not text or ("@" not in text and _phone(text) is None):
         return sender
-    return normalize_whatsapp_id(sender) or sender
+    return normalize_whatsapp_id(text)
 
 
 def sender_sha(channel: Optional[str], sender: Optional[str], *, digest: Digest) -> str:
     """How a sender is written in a log line: ``digest`` of the CANONICAL id, so a JID and the bare digits of
-    one contact give the same value. ``""`` for a blank sender and when ``digest`` fails: a log field is
-    never the reason a delivery dies."""
+    one contact give the same value, or of an ambiguous one as it came. ``""`` for a blank sender and when
+    ``digest`` fails: a log field is never the reason a delivery dies."""
     try:
-        who = canonical_sender_id(str(channel or ""), str(sender or ""))
+        who = str(sender or "")
+        with suppress(AmbiguousId):
+            who = canonical_sender_id(str(channel or ""), who)
         return str(digest(who)) if who else ""
     except Exception:  # noqa: BLE001 — see above
         return ""
@@ -172,10 +221,10 @@ def session_id_for(tenant_id: str, provider_or_channel: str, sender: str, *, pre
 
     The two sides that need it read different sources: a webhook has the adapter's name and a JID, and
     whoever writes first has the stored contact, with a configuration name and a number somebody typed.
-    Both get the same key here.
+    Both get the same key here when they hold the same id (*One key is not one person*, above).
 
-    Raises :class:`AmbiguousId` for a blank tenant or sender, a tenant or channel with the separator in it,
-    and a sender that would make the key read as a group's. No option composes one of those: two people, or
+    Raises :class:`AmbiguousId` for a blank tenant or sender, a tenant or channel with the separator in it, a
+    sender that would make the key read as a group's, and a WhatsApp one that is not clearly one contact. No option composes one of those: two people, or
     two tenants, would share one conversation."""
     who = canonical_sender_id(provider_or_channel, sender)
     head = _head(tenant_id, provider_or_channel)

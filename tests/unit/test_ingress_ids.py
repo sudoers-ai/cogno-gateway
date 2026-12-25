@@ -1,6 +1,7 @@
 """The conversation key: the bytes a host has stored, and the inputs that would let two people share one."""
 
 import inspect
+import random
 import re
 from hashlib import sha256
 
@@ -48,6 +49,10 @@ def digest(value):
     (("fern", "whatsapp", "@Marigold"), "fern:whatsapp:@marigold"),
     (("fern", "whatsapp", "marigold.k"), "fern:whatsapp:marigold.k"),
     (("fern", "whatsapp", "-100771"), "fern:whatsapp:-100771"),
+    (("fern", "whatsapp", NUMBER + ":4" + PHONE_HOST), "fern:whatsapp:447700900123"),
+    (("fern", "whatsapp", "7731:4@lid"), "fern:whatsapp:7731@lid"),
+    (("fern", "whatsapp", "US.77aB31"), "fern:whatsapp:US.77aB31"),
+    (("fern", "whatsapp", f"crm-{NUMBER}"), f"fern:whatsapp:crm-{NUMBER}"),
     (("fern", "telegram", "+44 7700"), "fern:telegram:+44 7700"),
     (("fern", " Web ", "visit-9"), "fern:web:visit-9"),
     (("fern", "", "visit-9"), "fern::visit-9"),
@@ -131,6 +136,84 @@ def test_every_spelling_of_a_number_is_one_contact():
     assert all(same_whatsapp_id(s, NUMBER) for s in spellings)
 
 
+def test_the_device_is_no_part_of_the_number():
+    for device in (":0", ":4", ":12", "_1", "_1:4"):
+        assert normalize_whatsapp_id(NUMBER + device + PHONE_HOST) == NUMBER
+        assert canonical_sender_id("evolution", f"7731{device}@lid") == "7731@lid"
+    assert not same_whatsapp_id(NUMBER + ":4" + PHONE_HOST, NUMBER + "4")
+    assert sender_sha("whatsapp", NUMBER + ":4" + PHONE_HOST, digest=digest) == digest(NUMBER)
+
+
+@pytest.mark.parametrize("named", [f"crm-{NUMBER}", f"{NUMBER} ana", f"x{NUMBER}", f"{NUMBER}b",
+                                   f"crm-{NUMBER}" + PHONE_HOST, f"US.{NUMBER}"])
+def test_an_id_with_a_letter_is_not_a_phone(named):
+    assert canonical_sender_id("whatsapp", named) == named
+    assert normalize_whatsapp_id(named).lower() == named.lower()
+    assert not same_whatsapp_id(named, NUMBER) and same_whatsapp_id(named, named)
+
+
+@pytest.mark.parametrize("unclear", [
+    f"{NUMBER}:4", f"{NUMBER}.0:4" + PHONE_HOST, f"{NUMBER}.0" + PHONE_HOST, f"{NUMBER}/4", f"{NUMBER}, 4",
+    f"{NUMBER} {NUMBER}", f"{NUMBER}-1600000000", f"{NUMBER}:4:5" + PHONE_HOST, f"{NUMBER};4",
+    PHONE_HOST, ":4" + PHONE_HOST, "@lid", ":4@lid",
+])
+def test_what_cannot_be_read_as_one_contact_is_refused_and_not_guessed(unclear):
+    with pytest.raises(AmbiguousId) as said:
+        normalize_whatsapp_id(unclear)
+    assert NUMBER not in str(said.value)
+    for compose in (canonical_sender_id, lambda channel, sender: session_id_for("fern", channel, sender)):
+        with pytest.raises(AmbiguousId):
+            compose("whatsapp", unclear)
+    assert not same_whatsapp_id(unclear, unclear) and not same_whatsapp_id(NUMBER, unclear)
+    assert feedback_conversation("fern", "whatsapp", unclear) == ""
+    assert sender_sha("whatsapp", unclear, digest=digest) == digest(unclear)
+    assert canonical_sender_id("telegram", unclear) == unclear
+
+
+#: Invented numbers, as each country writes its own. ``#`` is a digit the generator draws.
+WRITTEN = ["+44 7700 900###", "+1 (###) 555-01##", "+55 (00) 90000-####", "+55 (00) 0000-####",
+           "+351 900 000 ###", "+33 6 00 00 ## ##", "+49 (000) 0000####", "+81 90-0000-####", "+7 (900) 000-##-##"]
+
+
+def people(count, seed=5):
+    """``(who, [every spelling of that one])``: phones, and ids that are somebody else's although they are
+    made of the same digits."""
+    draw = random.Random(seed)
+    for _ in range(count):
+        written = re.sub("#", lambda _: str(draw.randrange(10)), draw.choice(WRITTEN))
+        phone = re.sub(r"\D", "", written)
+        device = draw.randrange(100)
+        yield phone, [phone, written, f"+{phone}", f"  {written} ", written.replace(" ", "."),
+                      written.replace(" ", "\u00a0").replace("-", "\u2011"), f"\u202a{written}\u202c",
+                      phone + PHONE_HOST, phone + PHONE_HOST.upper(), f"+{phone}" + PHONE_HOST,
+                      f"{phone}:{device}" + PHONE_HOST, f"{phone}_1:{device}" + PHONE_HOST]
+        yield f"{phone}{device}", [f"{phone}{device}"]                  # the number the device would make
+        yield f"hidden {phone}", [f"{phone}@lid", f"{phone}@LID", f"{phone}:{device}@lid"]
+        for other in (f"US.{phone}", f"US.a{phone}", f"US.A{phone}", f"crm-{phone}", f"{phone}x", f"@{phone}",
+                      f"-{phone}", f"{phone}@g.us", f"{phone}-1600000000" + "@g.us", f"{phone}@broadcast"):
+            yield other, [other]
+
+
+def test_two_people_never_share_a_key_and_the_spellings_of_one_do():
+    owner, keys = {}, {}
+    for who, spellings in people(1500):
+        for spelling in spellings:
+            key = canonical_sender_id("whatsapp", spelling)
+            assert key == normalize_whatsapp_id(spelling)
+            assert owner.setdefault(key, who) == who, "two people, one key"
+            assert keys.setdefault(who, key) == key, "one person, two keys"
+            assert same_whatsapp_id(spelling, spellings[0])
+    assert len(owner) == len(keys) > 10_000
+
+
+def test_one_person_the_provider_knows_by_two_ids_has_two_keys():
+    """Nothing in either id says so: a host that knows joins them itself."""
+    assert not same_whatsapp_id("+55 (00) 90000-1234", "+55 (00) 0000-1234")       # the ninth digit
+    assert not same_whatsapp_id(NUMBER, f"{NUMBER}@lid")
+    for abroad in ("07700 900123", "0044 7700 900123", "+44 (0)7700 900123"):
+        assert not same_whatsapp_id(abroad, NUMBER)
+
+
 def test_what_is_not_a_number_is_left_alone():
     assert normalize_whatsapp_id(" 55@LID ") == "55@lid"
     assert normalize_whatsapp_id("Marigold") == "marigold"
@@ -139,6 +222,9 @@ def test_what_is_not_a_number_is_left_alone():
     assert canonical_sender_id("whatsapp", None) is None
     assert canonical_sender_id("telegram", JID) == JID
     assert not same_whatsapp_id("55@lid", "55")
+    assert normalize_whatsapp_id("US.aB") == "US.aB" and normalize_whatsapp_id("US.ENT.aB") == "US.ENT.aB"
+    assert normalize_whatsapp_id("US.aB-c") == "us.ab-c" and normalize_whatsapp_id("xUS.aB") == "xus.ab"
+    assert normalize_whatsapp_id("9" * 40) == "9" * 40                # digits alone hide no second number
     assert not same_whatsapp_id("", "")
     assert not same_whatsapp_id(None, None)
 
