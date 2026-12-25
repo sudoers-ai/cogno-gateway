@@ -605,8 +605,12 @@ class ChannelConfig:
     def secret_required(self, *, default: bool) -> bool:
         """The verification posture for ONE kind: an explicit ``require_secret`` wins for every
         kind; unset (``None``) is that kind's secure ``default`` (True for a provider webhook,
-        False for the web widget)."""
-        return default if self.require_secret is None else bool(self.require_secret)
+        False for the web widget).
+
+        Only the literal ``False`` waives the check. Any other value that is not ``None`` requires
+        the secret, the falsy ones included: an empty setting or a ``0`` read from a file is not
+        somebody deciding to accept unverified deliveries."""
+        return default if self.require_secret is None else self.require_secret is not False
 
     max_chars: int = 0     # outbound chunk size (0 → adapter default)
     # The READ budget: how long a provider may take to ANSWER. The connect budget is

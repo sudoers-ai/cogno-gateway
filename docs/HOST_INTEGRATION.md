@@ -60,8 +60,9 @@ msg = channel.parse_inbound(await request.json())
 #     gain.
 # An explicit `True`/`False` is HONOURED BY EVERY KIND: a deployment with no secret opts out with
 # `ChannelConfig(..., require_secret=False)`; a host that wants the web widget verified sets
-# `require_secret=True` on it. The verify() refusal line says how to opt out and never logs the
-# secret. (Internally the posture is read via `ChannelConfig.secret_required(default=...)`.)
+# `require_secret=True` on it. Only the literal `False` waives the check: an empty text or a `0` read
+# from a settings file keeps it closed. The verify() refusal line says how to opt out and never logs
+# the secret. (Internally the posture is read via `ChannelConfig.secret_required(default=...)`.)
 if msg is None:
     return 200                                  # echo / unsupported event — ignore
 

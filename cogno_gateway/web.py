@@ -45,14 +45,14 @@ class WebChannel:
 
     def __init__(self, *, secret: str = "", require_secret: bool = False) -> None:
         self._secret = secret
-        self._require_secret = require_secret
+        self._require_secret = require_secret is not False   # only the literal False leaves it open
         if not secret:
             logger.warning("channel=web event=verify_open reason=no_secret_configured")
 
     def verify(self, *, headers: Mapping[str, str], body: bytes) -> bool:
         """Optional shared-secret check (e.g. an ``X-Webchat-Secret`` header). With
         no secret configured it is open (the host's auth/CORS guards the route) unless
-        ``require_secret`` is set, in which case it fails closed."""
+        ``require_secret`` is anything but ``False``, in which case it fails closed."""
         if not self._secret:
             if self._require_secret:
                 logger.warning("channel=web event=verify_denied reason=secret_required")

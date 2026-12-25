@@ -15,6 +15,9 @@
     `response` and its `request`; the message is the class and the status, and there is no chained cause.
   - A credential or an address the client cannot put in a request is now a failed send
     (`SendResult(ok=False)`) and a `False` from `send_typing`, where some shapes of it raised.
+- **A missing webhook secret is accepted only by the literal `require_secret=False`.** Any other value keeps
+  the check closed, an empty text and a `0` included; `None` is still "unset", the secure default of each
+  kind. `WebChannel(require_secret=…)` reads its argument the same way.
 
 ### Added
 - **`cogno_gateway.whatsapp_export`: read an exported WhatsApp conversation.**
