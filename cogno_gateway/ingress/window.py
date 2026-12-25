@@ -199,16 +199,17 @@ class InboundWindow:
         if self._max_messages == 1:
             self._close(burst)
         self._open[session_id] = burst
+        waited = False
         try:
             await self._quiet(burst)
-        except BaseException:
-            # The provider was answered long ago and will not deliver this again: say what is lost.
-            logger.warning("event=inbound_window_aborted session_sha=%s buffered=%d",
-                           log_sha(session_id, self._digest), len(burst.texts))
-            raise
+            waited = True
         finally:
             self._open.pop(session_id, None)
             burst.closed.set()
+            if not waited:
+                # The provider was answered long ago and will not deliver this again: say what is lost.
+                logger.warning("event=inbound_window_aborted session_sha=%s buffered=%d",
+                               log_sha(session_id, self._digest), len(burst.texts))
         if out is not None:
             out["team_closed"] = burst.team_closed
             out["notes"] = burst.notes
