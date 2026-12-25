@@ -1005,7 +1005,8 @@ with `known=False` is not an empty one.
 
 The ledger runs scripts: Redis from 2.6.12 on (`EVAL`, `SET … EX`), and not a cluster, which refuses a script
 whose keys are in different slots. Its keys hold words of people: whoever erases a person or a company goes
-through the five families of `LedgerFamilies`.
+through the five families of `LedgerFamilies`. `COGNO_GATEWAY_TEST_REDIS_URL` runs
+`tests/integration/test_relay_ledger_redis.py` against a server for tests.
 
 ### A file behind a link
 
