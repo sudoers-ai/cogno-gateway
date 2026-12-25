@@ -163,6 +163,29 @@ async def test_a_second_contact_waits_and_is_told_so():
     assert (await rig.start("two", tenant_id="other")).handoff.status == ACTIVE      # another company's
 
 
+async def test_nobody_is_on_both_sides(caplog):
+    """The attendant of one contact asks for a person too: what they write would have two places to go."""
+    rig = Rig()
+    await rig.start()
+    await rig.start("two")
+    rig.said()
+    for busy in ("Sable", "cli", "two"):
+        given = dict(client="Sable", agent="Umber") if busy == "Sable" else dict(client="new", agent=busy)
+        outcome = await rig.start(**given)
+        assert (bool(outcome), outcome.refused, rig.said()) == (False, "both_sides", [])
+    assert (await rig.start("two", agent="cli")).refused == "already_open"
+    assert "both_sides" in START_REFUSALS and rig.statuses() == [ACTIVE, QUEUED]
+    assert (await rig.start("Sable", agent="cli", tenant_id="other")).handoff.status == ACTIVE
+    rig = Rig()                                                       # the attendant of a line, with nobody yet
+    row = (await rig.start()).handoff
+    await rig.start("two")
+    await rig.store.finish("acme", row.id)
+    assert (await rig.start("Sable", agent="Umber")).refused == "both_sides"
+    await rig.store.finish("acme", (await rig.store.queued_by_client("acme", "two")).id)
+    assert await rig.start("Sable", agent="Umber")                    # and free again when it is over
+    assert await rig.write("Sable", "I need a hand") and rig.said()[-1][0] == "Umber"
+
+
 async def test_contacts_that_arrive_together_are_never_both_opened():
     rig = Rig()
     outcomes = await asyncio.gather(*(rig.start(c) for c in ("one", "two", "three")))

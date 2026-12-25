@@ -13,7 +13,8 @@ an answer would reach the wrong one. So a second contact is QUEUED: their messag
 off, and when the attendant ends the first conversation the oldest one in line is opened, with what was
 written meanwhile. Whether the attendant is free and the row that says so are ONE step of the store
 (:meth:`HandoffStore.open`, :meth:`HandoffStore.promote`): two contacts arriving together are never both
-opened.
+opened. For the same reason nobody is on both sides: whoever attends, or is about to, is never the contact of
+somebody else, and what they write has one place to go.
 
 **When it was written decides who it was for.** The attendant knows whom they are writing to from the notice
 that a conversation begins. What they wrote BEFORE it (a recording whose text was still being made when they
@@ -68,6 +69,7 @@ __all__ = [
     "HandoffTimes",
     "HumanRelay",
     "InMemoryHandoffStore",
+    "OPEN_REFUSALS",
     "QUEUED",
     "RelayCommands",
     "RelayOptions",
@@ -347,6 +349,11 @@ class Handoff:
     announced_at: Optional[float] = None
 
 
+#: Why :meth:`HandoffStore.open` wrote nothing. ``already_open``: the client has an open row. ``both_sides``:
+#: the attendant is the client of an open row, or the client is the attendant of one.
+OPEN_REFUSALS = frozenset({"already_open", "both_sides"})
+
+
 @runtime_checkable
 class HandoffStore(Protocol):
     """The handoffs of every company and the messages they carried. Every method that names a row names its
@@ -355,15 +362,16 @@ class HandoffStore(Protocol):
     **Three of them are one step each**, and a database adapter has to make them so (a transaction that
     locks the attendant, a unique index), because two processes may ask at once:
 
-    * :meth:`open` looks for an open row of the client, looks whether the attendant is free, and writes;
+    * :meth:`open` looks for an open row (active or in line) of the client, for one that has either of the
+      two on the other side, looks whether the attendant is free, and writes;
     * :meth:`promote` and :meth:`finish` change a row only from the state it is expected in, and answer
       ``True`` to one caller;
     * :meth:`mark_reminded` and :meth:`mark_announced` answer ``True`` once in the life of a row."""
 
     async def open(self, tenant_id: str, client_id: str, agent_id: str, *, client_label: str,
-                   session_id: str = "", reason: str = "") -> "Optional[Handoff]":
-        """A new row: ``active`` when the attendant has no other active one, else ``queued``. ``None`` when
-        the client already has an open row."""
+                   session_id: str = "", reason: str = "") -> "Handoff | str":
+        """A new row: ``active`` when the attendant has no other active one, else ``queued``. A word of
+        :data:`OPEN_REFUSALS` when there is none."""
         ...
 
     async def active_by_client(self, tenant_id: str, client_id: str) -> "Optional[Handoff]": ...
@@ -439,17 +447,21 @@ class InMemoryHandoffStore:
                  and (agent_id is None or h.agent_id == agent_id)]
         return sorted(found, key=lambda h: h.created_at)
 
+    def _open(self, tenant_id: str, **who: str) -> "list[Handoff]":
+        return self._where(tenant_id, ACTIVE, **who) + self._where(tenant_id, QUEUED, **who)
+
     def _own(self, tenant_id: str, handoff_id: str) -> "Optional[Handoff]":
         row = self._by_id.get(handoff_id)
         return row if row is not None and row.tenant_id == tenant_id else None
 
     async def open(self, tenant_id: str, client_id: str, agent_id: str, *, client_label: str,
-                   session_id: str = "", reason: str = "") -> "Optional[Handoff]":
+                   session_id: str = "", reason: str = "") -> "Handoff | str":
         if _blank(tenant_id) or _blank(client_id) or _blank(agent_id) or client_id == agent_id:
             raise ValueError("a handoff needs a company, a client and somebody else to attend them")
-        if self._where(tenant_id, ACTIVE, client_id=client_id) or self._where(
-                tenant_id, QUEUED, client_id=client_id):
-            return None
+        if self._open(tenant_id, client_id=client_id):
+            return "already_open"
+        if self._open(tenant_id, client_id=agent_id) or self._open(tenant_id, agent_id=client_id):
+            return "both_sides"
         busy = bool(self._where(tenant_id, ACTIVE, agent_id=agent_id))
         now = self._clock()
         row = Handoff(id=uuid4().hex, tenant_id=tenant_id, client_id=client_id, agent_id=agent_id,
@@ -476,8 +488,7 @@ class InMemoryHandoffStore:
         return self._where(tenant_id, QUEUED, agent_id=agent_id)
 
     async def open_for_tenant(self, tenant_id: str) -> "list[Handoff]":
-        return sorted(self._where(tenant_id, ACTIVE) + self._where(tenant_id, QUEUED),
-                      key=lambda h: h.created_at)
+        return sorted(self._open(tenant_id), key=lambda h: h.created_at)
 
     async def promote(self, tenant_id: str, handoff_id: str) -> bool:
         row = self._own(tenant_id, handoff_id)
@@ -550,7 +561,7 @@ class InMemoryHandoffStore:
 
 # ── the relay ────────────────────────────────────────────────────────────────────────────────────
 #: Why :meth:`HumanRelay.start` opened nothing. Closed set.
-START_REFUSALS = frozenset({"role", "disabled", "nobody_to_attend", "already_open", "agent_unreachable"})
+START_REFUSALS = OPEN_REFUSALS | {"role", "disabled", "nobody_to_attend", "agent_unreachable"}
 
 
 @dataclass(frozen=True)
@@ -672,8 +683,8 @@ class HumanRelay:
             return StartOutcome(refused="nobody_to_attend")
         row = await self.store.open(tenant_id, client_id, agent_id, client_label=client_label,
                                     session_id=session_id, reason=reason)
-        if row is None:
-            return StartOutcome(refused="already_open")
+        if not isinstance(row, Handoff):
+            return StartOutcome(refused=row)
         if row.status == QUEUED:
             waiting = len(await self.store.queued_for_agent(tenant_id, agent_id))
             told = await self._say(send, agent_id, "queued_agent", lang, client=client_label, n=waiting)
