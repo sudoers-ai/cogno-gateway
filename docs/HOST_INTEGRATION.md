@@ -21,6 +21,7 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Who an exported name is, and which of its messages are kept | **host** |
 | What is kept of a member's reaction (`turn_reactions`) and of a poll and its votes (`polls`) | **gateway** (the contract and an in-memory double) |
 | Which of a poll's options a Telegram index names, and who may see who voted | **host** |
+| The photo a member dropped in a room just before calling the bot (`media_carry`) | **gateway** keeps it for a moment, in memory; the **host** says which message called |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |

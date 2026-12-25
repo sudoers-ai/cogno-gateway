@@ -21,6 +21,9 @@
   provider's message id or poll id and keeps one vote per member; `InMemoryPollStore` is its double.
   `tally` is the one count: a vote that was not read goes to `unread` and never to an option as a `0`,
   a vote taken back goes to `retracted`, and an option nobody chose is a real `0`.
+- **`cogno_gateway.media_carry`: the photo sent just before the question.** `GroupMediaCarry`
+  keeps the last image or document a member dropped in a room without calling the bot, in memory only,
+  for `ttl_s` (two minutes by default), scoped to that author in that room, and hands it over once.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.

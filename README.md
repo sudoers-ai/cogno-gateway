@@ -137,6 +137,9 @@ more than one process brings its own adapter over one. Import them by module.
 - **`cogno_gateway.polls`**: `PollStore`, the poll that was sent, found by the id the provider gave it,
   and one standing vote per member. `tally` counts them: a vote that was **not read** is reported in
   `unread` and never as a `0` for an option, and a vote taken back in `retracted`.
+- **`cogno_gateway.media_carry`**: `GroupMediaCarry`, the photo or document a member drops in a
+  room just BEFORE calling the bot. It is kept in memory for two minutes, for that author in that room
+  only, and handed over once, to the message that calls the bot.
 
 ## Reaching the provider: two budgets, and a family that answers
 
