@@ -424,10 +424,22 @@ async def test_a_contact_who_writes_during_the_notice_is_not_repeated():
 
     async def slow(to, text):
         if text.startswith("promoted|"):
-            assert (await rig.write("two", "b")).kind == "client"
+            assert (await rig.write("two", "b")).kind == "queued"             # kept: nobody knows of them yet
         return await rig.send(to, text)
     await rig.relay_of.finish(row, send=slow)
-    assert sorted(t for to, t in rig.said() if "client_line" in t) == ["client_line|Two|a", "client_line|Two|b"]
+    assert [t for to, t in rig.said() if "client_line" in t] == ["client_line|Two|a", "client_line|Two|b"]
+
+
+async def test_what_a_contact_writes_while_their_attendant_is_being_told_comes_after_the_notice():
+    rig = Rig()
+
+    async def slow(to, text):
+        if text.startswith("opening|"):
+            assert (await rig.write("cli", "are you there?")).kind == "queued"
+        return await rig.send(to, text)
+    await rig.start(send=slow, recent="r")
+    assert rig.said() == [("Sable", "opening|Cli"), ("Sable", "recent_header|r"),
+                          ("Sable", "client_line|Cli|are you there?"), ("cli", "opening_client")]
 
 
 async def test_a_contact_who_is_being_called_is_in_a_handoff():
@@ -517,23 +529,129 @@ async def test_a_contact_is_heard_whenever_they_wrote():
     assert (await rig.write("two", "from before", received_at=1.0)).kind == "queued"
 
 
-async def test_a_conversation_nobody_announced_is_announced_by_what_the_attendant_writes():
-    """The process that was calling the attendant died between opening the conversation and the notice."""
+async def test_a_notice_in_doubt_begins_nothing():
+    """Its answer was lost, and it never arrived: the attendant still believes nobody is there."""
+    rig = Rig()
+    await rig.start()
+    await rig.start("two")
+    await rig.write("two", "a")
+    rig.answers["Sable"] = {"promoted": LOST}
+    rig.said()
+    rig.now += 5
+    assert (await rig.write("Sable", "finish")).kind == "finished"
+    rig.now += 5
+    assert (await rig.write("two", "b")).kind == "queued"
+    outcome = await rig.write("Sable", "how much was in the till yesterday?")
+    assert (outcome.kind, outcome.delivery) == ("late", S.NOT_SENT)
+    assert (await rig.write("Sable", "finish")).kind == "late" and rig.statuses() == [H.FINISHED, ACTIVE]
+    assert rig.said() == [("Sable", "finished_agent|Cli"), ("cli", "finished_client|Bot")]
+    assert (await rig.expire()).called == 0 and (await rig.remind(remind_after_s=1)).changed == 0
+    assert rig.said() == []                                               # it may still be on its way
+    rig.now += 55
+    rig.answers = {}
+    await asyncio.gather(rig.expire(), rig.expire(), rig.expire(), rig.write("Sable", "hello?"))
+    assert rig.said() == [("Sable", "promoted|Two"), ("Sable", "client_line|Two|a"),
+                          ("Sable", "client_line|Two|b"), ("two", "promoted_client")]        # told once
+    rig.now += 1
+    assert (await rig.write("Sable", "good morning")).delivery is S.SENT
+    assert (await rig.write("two", "c")).kind == "client"
+    assert rig.said() == [("two", "good morning"), ("Sable", "first_relayed|Two"),
+                          ("Sable", "client_line|Two|c")]
+
+
+async def test_a_conversation_that_opens_with_a_doubt_keeps_what_is_written():
+    rig = Rig()
+    rig.answers["Sable"] = {"opening": LOST}
+    outcome = await rig.start(recent="r")
+    assert outcome and (outcome.agent, outcome.client) == (S.UNKNOWN, S.SENT)
+    assert (outcome.handoff.status, outcome.handoff.announced_at) == (ACTIVE, None)
+    assert rig.said() == [("Sable", "recent_header|r"), ("cli", "queued_client")]          # kept, not sent
+    assert (await rig.write("cli", "hello")).kind == "queued"
+    rig.now += 59.5
+    assert (await rig.write("Sable", "hi", language=answering("eo"))).kind == "late" and rig.said() == []
+    rig.now += 1
+    for answer in (REFUSED, S.UNKNOWN, S.REHEARSED):                       # none of them says they know
+        rig.answers["Sable"] = {"eo:promoted": answer}
+        assert (await rig.write("Sable", "hi", language=answering("eo"))).kind == "late"
+        assert (await rig.store.active_by_client("acme", "cli")).announced_at is None
+        assert (await rig.write("Sable", "hi", language=answering("eo"))).kind == "late"   # not asked twice
+        rig.now += 60
+        assert len([t for _, t in rig.said() if "promoted" in t]) == (0 if answer is REFUSED else 1)
+    rig.answers = {}
+    assert (await rig.write("Sable", "hi", language=answering("eo"))).kind == "late"       # and now they do
+    assert rig.said() == [("Sable", "eo:promoted|Cli"), ("Sable", "eo:client_line|Cli|hello"),
+                          ("cli", "eo:promoted_client")]
+    rig.now += 1
+    assert (await rig.write("Sable", "hi")).kind == "agent" and rig.said()[0] == ("cli", "hi")
+    assert await rig.store.uncalled(called_before=rig.now) == []
+
+
+async def test_the_process_that_was_calling_the_attendant_died():
     rig = Rig()
     row = await rig.store.open("acme", "cli", "Sable", client_label="Cli")
-    assert (row.active_since, row.announced_at) == (1000.0, None)
-    rig.now += 59.5
-    assert (await rig.write("Sable", "hello")).kind == "late" and rig.said() == []      # it may be on its way
+    assert (row.called_at, row.announced_at) == (1000.0, None)
+    assert [h.id for h in await rig.store.uncalled(called_before=1000.0)] == [row.id]
+    rig.now += 59
+    assert (await rig.expire()).called == 0
     rig.now += 1
-    rig.answers["Sable"] = REFUSED
-    assert (await rig.write("Sable", "hello", language=answering("eo"))).kind == "late"
-    assert (await rig.store.active_by_id("acme", row.id)).announced_at is None
-    rig.answers["Sable"] = S.UNKNOWN                                         # it may have arrived
-    assert (await rig.write("Sable", "hello", language=answering("eo"))).kind == "late"
+    assert (await rig.expire()).called == 1
+    assert rig.said() == [("Sable", "promoted|Cli"), ("cli", "promoted_client")]
+    assert (await rig.store.active_by_client("acme", "cli")).last_activity_at == 1060.0     # it begins here
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_an_attendant_nobody_can_be_sure_of_gives_the_contact_back(paused):
+    """A channel that never says whether a notice went: each minute one more, and then it is over."""
+    rig = Rig()
+    rig.answers["Sable"] = None                                           # what a sender without a result is
+    await rig.start()
+    await rig.start("two")
+    rig.answers["Rue"] = None
+    await rig.start("mute", agent="Rue", tenant_id="none")
+    rig.said()
+
+    async def send_for(tenant_id):
+        return None if tenant_id == "none" else rig.send
+    given = dict(paused_for=answering(paused), assistant_name_for=answering("Nib"), send_for=send_for)
+    outcomes = []
+    for _ in range(10):
+        rig.now += 31
+        outcomes.append(await rig.expire(idle_ttl_s=60, **given))
+    notices = [("Sable", "promoted|Cli")] * 4
+    goodbye = "queue_expired_client_paused" if paused else "queue_expired_client|Nib"
+    assert [m for m in rig.said() if m[0] in ("Sable", "cli")] == [
+        *notices, ("Sable", "finished_agent|Cli"), ("cli", goodbye)]
+    assert [o.changed for o in outcomes] == [0] * 9 + [2]                 # and the one with no channel
+    assert rig.statuses() == [UNREACHABLE, QUEUED, UNREACHABLE]
     rig.answers = {}
-    assert rig.said() == [("Sable", "eo:promoted|Cli")]
-    rig.now += 1
-    assert (await rig.write("Sable", "hello")).kind == "agent" and rig.said()[0] == ("cli", "hello")
+    assert (await rig.expire(**given)).called == 1 and rig.said()[0] == ("Sable", "promoted|Two")
+
+
+async def test_an_attendant_who_is_being_told_is_not_given_up():
+    rig = Rig()
+    rig.answers["Sable"] = LOST
+    await rig.start()
+    rig.said()
+    real = rig.store.uncalled
+
+    async def then_called(**clock):
+        found = await real(**clock)
+        assert await rig.store.call("acme", found[0].id, at=rig.now, called_before=rig.now - 60)
+        return found
+    rig.store.uncalled = then_called
+    rig.now += 301
+    assert (await rig.expire()).changed == 0 and rig.statuses() == [ACTIVE] and rig.said() == []
+
+
+async def test_a_doubt_begins_a_conversation_only_by_the_option():
+    for answer, option, begins in ((None, True, True), (S.UNKNOWN, True, True), (S.REHEARSED, True, True),
+                                   (None, 1, False), (S.REHEARSED, False, False)):
+        rig = Rig(options=RelayOptions(confirm_in_doubt=option))
+        rig.answers["Sable"] = answer
+        row = (await rig.start()).handoff
+        assert (row.announced_at is not None) is begins
+        assert rig.said()[-1] == ("cli", "opening_client" if begins else "queued_client")
+        assert (await rig.write("Sable", "hi")).kind == ("agent" if begins else "late")
 
 
 async def test_when_a_message_arrived_has_to_be_said_and_to_be_a_moment():
@@ -765,7 +883,7 @@ async def test_a_notice_that_fails_does_not_stop_the_line():
                           ("three", "promoted_client")]
     assert rig.statuses() == [H.FINISHED, UNREACHABLE, ACTIVE, QUEUED]
     assert (await rig.expire()).called == 0 and rig.said() == []              # there is somebody with them
-    assert await rig.store.uncalled() == []
+    assert await rig.store.uncalled(called_before=rig.now) == []
 
 
 async def test_one_contact_of_a_line_is_called_per_pass():
@@ -808,7 +926,7 @@ async def test_whoever_is_left_in_line_is_called_as_their_own_company_says(caplo
     assert rig.said() == [("two", "eo:queue_expired_client|Nib"), ("Sable", "promoted|Two"),
                           ("two", "promoted_client")]
     assert "hook=send_for" in caplog.text and SECRET not in caplog.text
-    assert [h.tenant_id for h in await rig.store.uncalled()] == ["bad", "none"]
+    assert [h.tenant_id for h in await rig.store.uncalled(called_before=0.0)] == ["bad", "none"]
 
 
 # ── the errors a host may want back ──────────────────────────────────────────────────────────────
@@ -1248,17 +1366,18 @@ async def test_no_company_touches_the_row_of_another():
     assert isinstance(store, H.HandoffStore)
     assert await store.active_by_id("other", row.id) is None
     assert await store.active_by_id("acme", waiting.id) is None
-    assert await store.finish("other", row.id) is False and await store.promote("other", waiting.id) is None
+    assert await store.finish("other", row.id) is False and await store.promote("other", waiting.id) is False
     assert await store.mark_reminded("other", row.id) is False
     for tenant, handoff_id in (("other", row.id), ("acme", "nothing"), ("acme", waiting.id), ("acme", row.id)):
-        assert await store.mark_announced(tenant, handoff_id, at=1.0) is False      # not theirs, in line, twice
+        assert await store.mark_announced(tenant, handoff_id, at=1.0) is None       # not theirs, in line, twice
+        assert await store.call(tenant, handoff_id, at=9e9, called_before=9e9) is False
     assert await store.messages("other", row.id) == [] and await store.open_for_tenant("other") == []
     with pytest.raises(LookupError):
         await store.record_message("other", row.id, CLIENT_IN, "x")
     rig.now += 5
     for tenant, handoff_id in (("other", row.id), ("acme", "nothing"), ("acme", waiting.id)):
         assert await store.touch(tenant, handoff_id, at=rig.now) is None
-    assert await store.finish("acme", "nothing") is False and await store.promote("acme", "nothing") is None
+    assert await store.finish("acme", "nothing") is False and await store.promote("acme", "nothing") is False
     assert (await store.active_by_id("acme", row.id)).last_activity_at == 1000.0
     await store.mark_reminded("acme", row.id)
     await store.unmark_reminded("other", row.id)
@@ -1270,20 +1389,31 @@ async def test_a_row_is_promoted_only_into_a_free_place():
     rig = Rig()
     row = (await rig.start()).handoff
     waiting = (await rig.start("two")).handoff
-    assert await rig.store.promote("acme", waiting.id) is None               # the attendant is busy
-    assert await rig.store.promote("acme", row.id) is None                   # it is not in line
+    assert await rig.store.promote("acme", waiting.id) is False              # the attendant is busy
+    assert await rig.store.promote("acme", row.id) is False                  # it is not in line
     await rig.store.finish("acme", row.id)
     rig.store._by_id["x"] = H.Handoff(id="x", tenant_id="acme", client_id="two", agent_id="Umber")
-    assert await rig.store.promote("acme", waiting.id) is None               # the client has a person
+    assert await rig.store.promote("acme", waiting.id) is False              # the client has a person
     await rig.store.finish("acme", "x")
     rig.now += 7
     for direction, line in ((CLIENT_IN, "a"), (AGENT_IN, "not theirs"), (CLIENT_IN, "b")):
-        assert await rig.store.record_message("acme", waiting.id, direction, line, was=QUEUED) is True
-    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "c", was=ACTIVE) is False
-    assert await rig.store.promote("acme", waiting.id) == ["a", "b"]
-    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "c", was=QUEUED) is False
-    assert [m for _, m in await rig.store.messages("acme", waiting.id)] == ["a", "not theirs", "b"]
-    assert (await rig.store.active_by_client("acme", "two")).last_activity_at == 1007.0
+        assert await rig.store.record_message("acme", waiting.id, direction, line, waiting=True) is True
+    assert await rig.store.promote("acme", waiting.id) is True
+    called = await rig.store.active_by_client("acme", "two")
+    assert (called.last_activity_at, called.called_at, called.announced_at) == (1007.0, 1007.0, None)
+    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "c", waiting=True) is True
+    for at, before, done in ((1050.0, 1006.0, False), (1050.0, 1007.0, True), (1051.0, 1007.0, False)):
+        assert await rig.store.call("acme", waiting.id, at=at, called_before=before) is done
+    assert (await rig.store.active_by_client("acme", "two")).called_at == 1050.0
+    assert await rig.store.mark_announced("acme", waiting.id, at=1060.0) == ["a", "b", "c"]
+    assert await rig.store.mark_announced("acme", waiting.id, at=1061.0) is None
+    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "d", waiting=True) is False
+    assert await rig.store.call("acme", waiting.id, at=9e9, called_before=9e9) is False
+    assert [m for _, m in await rig.store.messages("acme", waiting.id)] == ["a", "not theirs", "b", "c"]
+    told = await rig.store.active_by_client("acme", "two")
+    assert (told.last_activity_at, told.announced_at) == (1060.0, 1060.0)
+    await rig.store.finish("acme", waiting.id)
+    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "e", waiting=True) is False
 
 
 async def test_an_activity_is_marked_and_taken_back():
@@ -1313,7 +1443,7 @@ async def test_the_store_refuses_what_it_cannot_keep():
             await call
     assert await rig.store.finish("acme", row.id) is True and await rig.store.finish("acme", row.id) is False
     assert await rig.store.active_by_id("acme", row.id) is None
-    assert await rig.store.promote("acme", row.id) is None                   # an ending is for good
+    assert await rig.store.promote("acme", row.id) is False                  # an ending is for good
 
 
 # ── what the host chose ──────────────────────────────────────────────────────────────────────────

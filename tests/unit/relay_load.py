@@ -26,7 +26,8 @@ def _text(key, lang, **fields):
 
 
 class Load:
-    """One run. ``failing`` is how often a send is refused, and how often its answer is lost."""
+    """One run. ``failing`` is how often a send is refused, and how often its answer is lost: of those, every
+    other one never arrived."""
 
     def __init__(self, seed, *, rounds=40, failing=0.04):
         self.chance, self.rounds, self.failing = random.Random(seed), rounds, failing
@@ -36,6 +37,9 @@ class Load:
         self.meant, self.written, self.outcomes = {}, {}, {}
         self.tried, self.arrived, self.notices = Counter(), Counter(), Counter()
         self.flying = 0
+        self.telling, self.teller = set(), {}           # the rows whose attendant is being told, and by which task
+        self.heard = set()                              # the rows whose notice an attendant has read
+        self.last = {}                                  # task -> the last step it took
         self.marked, self.overtaken = {}, {}            # task -> the row it marked, before and after its ending
         self.wrong, self.crossed, self.ended_wrong, self.after_end, self.after_window = [], [], [], [], []
         self.cut_short = []                             # ended by silence, and somebody had just written
@@ -52,16 +56,23 @@ class Load:
                 await load.wait(3)
                 load.calls += 1
                 found = await step(store, *args, **more)
+                if name in ("open", "promote", "call") and found and getattr(found, "status", H.ACTIVE) == H.ACTIVE:
+                    row_id = found.id if name == "open" else args[1]
+                    load.telling.add(row_id)
+                    load.teller[asyncio.current_task()] = row_id
+                    load.notices["row called"] += name != "open"
+                if name == "mark_announced" or name == "finish" and found:
+                    load.telling.discard(args[1])
                 if name == "touch" and found is not None and "was" not in more:
                     load.marked[asyncio.current_task()] = args[1]
                 if name == "finish" and found:
                     row = store._by_id[args[1]]
-                    load.notices[f"row {row.status}"] += 1
+                    given_up = row.status == H.UNREACHABLE and load.last.get(asyncio.current_task()) == "call"
+                    load.notices["row given up" if given_up else f"row {row.status}"] += 1
                     if row.status == H.EXPIRED_IDLE and load.now - row.last_activity_at <= IDLE_S:
                         load.cut_short.append(row.id)
                     load.overtaken.update({t: i for t, i in load.marked.items() if i == args[1]})
-                if name == "promote" and found not in (None, False):
-                    load.notices["row called"] += 1
+                load.last[asyncio.current_task()] = name
                 await load.wait(3)
                 return found
             return call
@@ -85,7 +96,7 @@ class Load:
     # ── the channel of one company, and the phones it reaches ────────────────────────────────────
     def sender(self, tenant):
         async def send(to, text):
-            kind = self.chance.random()
+            kind, taken = self.chance.random(), False
             self.calls += 1
             self.flying += 1
             self.tried[tenant, text.rsplit("|", 1)[-1]] += 1
@@ -94,13 +105,18 @@ class Load:
                 await self.wait(6)
                 if kind < self.failing:
                     raise httpx.ConnectError("refused")
-                self.receive(tenant, to, text)
+                if kind >= self.failing * 1.5:
+                    self.receive(tenant, to, text)
                 await self.wait(4)
                 if kind < self.failing * 2:
                     raise httpx.ReadTimeout("lost")
+                taken = True
                 return H.DeliveryState.SENT
             finally:
                 self.flying -= 1
+                self.last[asyncio.current_task()] = "send"
+                if not taken and text.split("|")[0] in ("opening", "promoted"):
+                    self.telling.discard(self.teller.get(asyncio.current_task()))
         return send
 
     async def send_for(self, tenant):
@@ -110,7 +126,10 @@ class Load:
     def receive(self, tenant, to, text):
         key, _, rest = text.partition("|")
         if key in ("opening", "promoted"):
-            self.begun[tenant, to] = 1 + self.begun[tenant, to] * (self.told.get((tenant, to)) == rest)
+            said_before = {row.id for row in self.store._where(tenant, H.ACTIVE, client_id=rest, agent_id=to)}
+            if not said_before & self.heard:            # a notice said again is about the same conversation
+                self.begun[tenant, to] = 1 + self.begun[tenant, to] * (self.told.get((tenant, to)) == rest)
+            self.heard |= said_before
             self.told[tenant, to] = rest
         elif key in ("finished_agent", "idle_agent") and self.told.get((tenant, to)) == rest:
             # A contact who asks again at once: the new notice may get there before the old goodbye.
@@ -180,8 +199,7 @@ class Load:
         for _ in range(self.rounds):
             await self.wait(120)
             jump = self.chance.choice((0, 0, 20, 61))
-            while jump and (self.flying or any(row.status == H.ACTIVE and getattr(row, "announced_at", 1) is None
-                                               for row in self.store._by_id.values())):
+            while jump and (self.flying or self.telling):
                 await asyncio.sleep(0)                  # nothing takes a minute to be sent
             self.now += jump
             await self.relay.remind(send_for=self.send_for, remind_after_s=30)

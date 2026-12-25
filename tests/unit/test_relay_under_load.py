@@ -20,8 +20,8 @@ async def test_every_message_goes_to_the_one_it_was_written_to(seed):
 async def test_every_ending_and_every_calling_is_announced_once():
     for seed in range(8, 12):
         said = (await Load(seed).run()).notices
-        assert said["promoted"] == said["row called"] > 0
-        assert said["finished_agent"] == said["row finished"] > 0
+        assert said["promoted"] == said["row called"] - said["row given up"] > 0
+        assert said["finished_agent"] == said["row finished"] + said["row given up"] > 0
         assert said["idle_agent"] == said["row expired_idle"] > 0
 
 
