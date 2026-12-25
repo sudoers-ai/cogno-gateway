@@ -431,6 +431,14 @@ async def test_turning_one_room_off_leaves_the_same_id_on_the_other_channel():
     assert [k[:3] for k in kept._rows] == [there] and await _read(kept, *there) == ["m1"]
 
 
+async def test_one_room_id_on_two_channels_is_two_passes():
+    twin = ("acme", "whatsapp", "r1")
+    kept = store(ROOM, twin)
+    for at in (ROOM, twin):
+        assert await kept.keep(row(channel=at[1])) and await kept.mark_read(*at, "ana", ["m1"], at=500.0) == 1
+    assert await kept.passes_since("acme", since=0) == 2
+
+
 async def test_the_purge_of_a_room_takes_its_id_on_every_channel_from_both_stores():
     w = World(("acme", "telegram", "r1"), ("acme", "whatsapp", "r1"), ("acme", "telegram", "r2"))
     for c, r in (("telegram", "r1"), ("whatsapp", "r1"), ("telegram", "r2")):

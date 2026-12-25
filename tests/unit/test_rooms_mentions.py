@@ -242,3 +242,23 @@ def test_the_line_that_says_who_will_be_marked():
     assert mark_line([ANA, Mention("3", ""), BIA], language="es", **given) == "Marca a Ana, Bia Rosa."
     assert mark_line([ANA], language="fr", **given) == "Marks Ana."
     assert mark_line([Mention("3", "")], language="en", **given) == "" == mark_line([], language="en", **given)
+
+
+def test_who_is_one_person_and_who_is_not_known_to_be():
+    """One id written as a number and as text is one person; two candidates with no id are not known to be one,
+    so their name calls neither."""
+    marks = [Mention(7, "Ana"), Mention("7", "ANA")]
+    assert place_named(Channel(), "Ana, come", marks, NAMES)[0] == "@7, come"
+    for no_id in ("", None):
+        said = named_in_notice("Ana, come", [Candidate(no_id, "Ana"), Candidate(no_id, "ANA")], NAMES)
+        assert said.members == () and [len(group) for group in said.ambiguous] == [2]
+    assert place_named(Channel(), "Ana, come", [Mention("7", None), Mention("8", "Ana")], NAMES)[0] == "@8, come"
+
+
+def test_a_name_the_reader_made_up_is_nobodys():
+    class Inventive(Names):
+        def written_in(self, text, names):
+            return ["Come", *super().written_in(text, names)]
+
+    said = named_in_notice("Ana, come", [Candidate("7", "Ana")], Inventive())
+    assert [c.user_id for c in said.members] == ["7"] and said.ambiguous == ()

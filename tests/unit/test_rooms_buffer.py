@@ -145,7 +145,7 @@ async def test_a_message_is_kept_once_and_so_is_every_chunk_of_a_reply(world):
 
 async def test_a_claim_with_no_line_is_the_same_claim(world):
     w = world()
-    assert await w.buf.claim(*HERE, "m1") and not await w.buf.claim(*HERE, "m1")
+    assert await w.buf.claim(*HERE, "m1") is True and await w.buf.claim(*HERE, "m1") is False
     assert not await w.buf.append(*HERE, member("m1", "ana")) and await w.buf.recent(*HERE) == []
     assert await w.buf.append(*HERE, member("m2", "ana")) and not await w.buf.claim(*HERE, "m2")
     for other in (("globex", *HERE[1:]), ("acme", "whatsapp", "r1"), ("acme", "telegram", "r2")):

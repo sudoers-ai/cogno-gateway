@@ -49,9 +49,10 @@ from cogno_gateway.types import Mention, SendResult
 
 from tests.unit.rooms_fakes import LIMITS, Clock, FakeRedis, Names, room_keys
 
-#: tenant, channel, room, person, message and one message more: as a host's text, and as the numbers a provider gives.
+#: tenant, channel, room, person, message and one message more: as a host's text, and as the numbers a provider gives
+#: (with the channel written another way, which is no other channel).
 TEXT = SimpleNamespace(t="5", c="telegram", r="-42", p="7", m="9", more="20")
-NUMBER = SimpleNamespace(t=5, c="telegram", r=-42, p=7, m=9, more=20)
+NUMBER = SimpleNamespace(t=5, c="Telegram", r=-42, p=7, m=9, more=20)
 CHANGED = [(NUMBER, TEXT), (TEXT, NUMBER), (NUMBER, NUMBER)]
 WAYS = ["written as a number", "asked as a number", "both"]
 
@@ -144,6 +145,13 @@ async def test_a_purge_by_text_takes_what_a_number_wrote():
         assert await buf.purge_author(asked.t, asked.p) == 2 and await buf.recent(TEXT.t, TEXT.c, TEXT.r) == []
 
 
+async def test_a_line_with_no_list_of_ids_is_kept_with_none():
+    for kind in ("memory", "redis"):
+        buf = await _written(kind, TEXT)
+        assert await buf.append(TEXT.t, TEXT.c, TEXT.r, RoomLine("m", "8", "L", "x", 1.0, bot_ids=None))
+        assert (await buf.recent(TEXT.t, TEXT.c, TEXT.r))[-1].bot_ids == ()
+
+
 async def test_a_line_whose_id_nobody_could_look_for_is_not_kept():
     for kind, bad in itertools.product(("memory", "redis"), (b"7", True, 7.5)):
         buf = await _written(kind, TEXT)
@@ -161,13 +169,16 @@ def test_the_keys_and_the_purges_of_a_number():
         assert keys.family_key("dm_note", i.t, i.c, i.p) == "dm_note:5:telegram:7"
         assert any(scan.owns("dm_note:5:telegram:7") for scan in keys.person_scans(i.t, i.p))
         assert keys.is_lines_key(i.t, "room:5:telegram:-42")
+    for no_id in (b"9", True):
+        with pytest.raises(RoomKeyError):
+            keys.claim(TEXT.t, TEXT.c, TEXT.r, no_id)
     assert keys.person_scans(5, 7) == keys.person_scans("5", "7")
 
 
 # ── the long store ────────────────────────────────────────────────────────────────────────────────
 
 def _row(i, message=None, kind=AUTHOR_MEMBER) -> HistoryLine:
-    return HistoryLine(i.t, i.r, i.m if message is None else message, "telegram", i.p, kind, "hello", 100.0)
+    return HistoryLine(i.t, i.r, i.m if message is None else message, i.c, i.p, kind, "hello", 100.0)
 
 
 SPAN = dict(since=0.0, before=1e9, limit=9)
@@ -215,6 +226,15 @@ async def test_every_door_of_the_long_store(door, written, asked):
     kept = await _stored(written)
     assert {v for row in kept._rows.values() for v in (row.tenant_id, row.group_id, row.author_user_id)} == {
         "5", "-42", "7"}
+
+
+async def test_a_row_is_kept_as_it_is_looked_for():
+    for i in (TEXT, NUMBER):
+        kept = await _stored(TEXT)
+        given = HistoryLine(i.t, i.r, "bot:5", i.c, "", "bot", "hello", 100.0, i.p, i.m)
+        assert await kept.keep(given) is True
+        stored = kept._rows[("5", "telegram", "-42", "bot:5")]
+        assert (stored.channel, stored.answered_user_id, stored.in_reply_to) == ("telegram", "7", "9")
 
 
 def _switches(kept, on, i) -> bool:
