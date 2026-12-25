@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -42,7 +43,7 @@ from cogno_gateway.rooms.keys import RoomKeyError
 from tests.unit.rooms_fakes import LIMITS, Clock, bot, digits_only, member, room_keys
 
 HERE = ("acme", "telegram", "r1")
-ROOM = ("acme", "r1")
+ROOM = HERE
 DAY = 86400.0
 SECRET = "redis://user:hunter2@cache"
 READ = HistoryReadLimits(days=7, lines=4, chars=40, bot_days=14, bot_lines=9)
@@ -52,17 +53,17 @@ def hide(text: str) -> str:
     return text.replace("12345678", "[NUM]")
 
 
-def row(message_id="m1", author="ana", at=100.0, *, tenant="acme", room="r1", kind=AUTHOR_MEMBER, text="hi",
-        answered="") -> HistoryLine:
-    return HistoryLine(tenant_id=tenant, group_id=room, message_id=message_id, channel="telegram",
+def row(message_id="m1", author="ana", at=100.0, *, tenant="acme", channel="telegram", room="r1",
+        kind=AUTHOR_MEMBER, text="hi", answered="") -> HistoryLine:
+    return HistoryLine(tenant_id=tenant, group_id=room, message_id=message_id, channel=channel,
                        author_user_id=author, author_kind=kind, text=text, at=at, answered_user_id=answered)
 
 
 def store(*rooms, people=("ana", "bia"), learn=True) -> InMemoryGroupHistoryStore:
     out = InMemoryGroupHistoryStore(canonical_person=digits_only, loaded_prefix="old:")
-    for tenant, room in rooms or (ROOM,):
-        out.set_room_switch(tenant, room, True)
-        out.set_learn_switch(tenant, room, learn)
+    for tenant, channel, room in rooms or (ROOM,):
+        out.set_room_switch(tenant, channel, room, True)
+        out.set_learn_switch(tenant, channel, room, learn)
         for person in people:
             out.set_person(tenant, person, person.title())
     return out
@@ -159,6 +160,7 @@ async def test_a_line_is_kept_once_and_only_where_the_room_turned_it_on():
     kept = store()
     assert await kept.keep(row()) and not await kept.keep(row(text="again"))
     assert not await kept.keep(row(room="r2")) and not await kept.keep(row(tenant="globex"))
+    assert not await kept.keep(row(channel="whatsapp"))
     kept.set_room_switch(*ROOM, False)
     assert not await kept.keep(row("m2")) and texts(kept) == ["hi"]
     kept.set_room_switch(*ROOM, 1)
@@ -167,19 +169,23 @@ async def test_a_line_is_kept_once_and_only_where_the_room_turned_it_on():
 
 async def test_what_the_store_refuses():
     kept = store()
-    for bad in (row(tenant=""), row(room=" "), row(tenant=None), row(room=None)):
+    for bad in (row(tenant=""), row(room=" "), row(tenant=None), row(room=None), row(channel=""), row(channel=None)):
         with pytest.raises(RoomKeyError):
             await kept.keep(bad)
     for at in (float("nan"), float("inf"), None):
         with pytest.raises(ValueError, match="time"):
             await kept.keep(row(at=at))
-    for call in (lambda: kept.set_person("", "ana", "Ana"), lambda: kept.set_room_switch("acme", "", True),
-                 lambda: kept.set_learn_switch("", "r1", True)):
+    for call in (lambda: kept.set_person("", "ana", "Ana"), lambda: kept.set_room_switch("acme", "telegram", "", True),
+                 lambda: kept.set_room_switch("acme", "", "r1", True),
+                 lambda: kept.set_learn_switch("", "telegram", "r1", True)):
         with pytest.raises(RoomKeyError):
             call()
-    for purge in (kept.purge_room("", "r1"), kept.purge_room("acme", ""), kept.purge_author("acme", " "),
-                  kept.purge_author("", "ana"), kept.purge_tenant(""), kept.purge_tenant(None),
-                  kept.purge_room(None, "r1"), kept.purge_room("acme", None), kept.purge_author("acme", None)):
+    for purge in (kept.purge_room("", "telegram", "r1"), kept.purge_room("acme", "telegram", ""),
+                  kept.purge_room("acme", "", "r1"), kept.purge_room("acme", None, "r1"),
+                  kept.purge_room(None, "telegram", "r1"), kept.purge_room("acme", "telegram", None),
+                  kept.purge_room_id("", "r1"), kept.purge_room_id("acme", " "), kept.purge_room_id("acme", None),
+                  kept.purge_author("acme", " "), kept.purge_author("", "ana"), kept.purge_author("acme", None),
+                  kept.purge_tenant(""), kept.purge_tenant(None)):
         with pytest.raises(RoomKeyError):
             await purge
 
@@ -204,7 +210,8 @@ async def test_who_reads_what_of_a_room():
     (first, *_rest, last) = await kept.read_room(*ROOM, since=0, before=9, limit=9)
     assert (first.author_label, first.from_bot, last.author_label, last.from_bot) == ("Ana", False, "", True)
     assert await kept.stats(*ROOM) == (7, 1) and await kept.last_line_at(*ROOM) == 7
-    assert await kept.stats("acme", "r2") == (0, None) and await kept.last_line_at("acme", "r2") is None
+    for other in (("acme", "telegram", "r2"), ("acme", "whatsapp", "r1")):
+        assert await kept.stats(*other) == (0, None) and await kept.last_line_at(*other) is None
     kept.set_person("acme", "bia", "", enabled=False)
     assert await _read(kept) == ["m1", "m3", "bot:1"]
     kept.set_room_switch(*ROOM, False)
@@ -212,17 +219,18 @@ async def test_who_reads_what_of_a_room():
 
 
 async def test_a_person_is_found_by_the_other_spelling_of_their_id():
-    kept = store(ROOM, ("acme", "r2"), ("globex", "r7"))
+    kept = store(ROOM, ("acme", "whatsapp", "r2"), ("globex", "telegram", "r7"))
     await kept.keep(row("m1", "79"))
-    await kept.keep(row("m2", "+7 9", room="r2"))
+    await kept.keep(row("m2", "+7 9", channel="whatsapp", room="r2"))
     assert await kept.keep(row("m3", "79", tenant="globex", room="r7"))
     await kept.keep(row("bot:1", "", kind=AUTHOR_BOT, answered="79"))
     await kept.keep(row("bot:2", "", kind=AUTHOR_BOT))
-    assert await kept.rooms_of_author("acme", "+7 9") == ["r1", "r2"]
-    assert await kept.rooms_of_author("acme", "79") == ["r1"] and await kept.rooms_of_author("acme", "") == []
-    assert await kept.rooms_of_author("globex", "79") == ["r7"]
+    assert await kept.rooms_of_author("acme", "+7 9") == [("telegram", "r1"), ("whatsapp", "r2")]
+    assert await kept.rooms_of_author("acme", "79") == [("telegram", "r1")]
+    assert await kept.rooms_of_author("acme", "") == []
+    assert await kept.rooms_of_author("globex", "79") == [("telegram", "r7")]
     assert await kept.purge_author("acme", "+7 9") == 3
-    assert sorted(k[2] for k in kept._rows) == ["bot:2", "m3"]
+    assert sorted(k[3] for k in kept._rows) == ["bot:2", "m3"]
 
 
 async def test_loaded_lines_take_the_place_of_the_ones_loaded_before():
@@ -232,13 +240,15 @@ async def test_loaded_lines_take_the_place_of_the_ones_loaded_before():
     assert await kept.replace_loaded(*ROOM, [row("old:1", at=1), row("old:2", at=2), row("old:9", at=3)]) == (0, 2)
     assert await kept.loaded_state(*ROOM) == (2, 50)
     assert await kept.replace_loaded(*ROOM, [row("old:3", at=3)]) == (2, 1)
-    assert sorted(k[2] for k in kept._rows) == ["live", "old:3", "old:9"]
-    for wrong in (row("old:4", room="r2"), row("old:4", tenant="globex"), row("old:4", at=float("nan"))):
+    assert sorted(k[3] for k in kept._rows) == ["live", "old:3", "old:9"]
+    for wrong in (row("old:4", room="r2"), row("old:4", tenant="globex"), row("old:4", channel="whatsapp"),
+                  row("old:4", at=float("nan"))):
         with pytest.raises(ValueError):
             await kept.replace_loaded(*ROOM, [wrong])
     assert await kept.loaded_state(*ROOM) == (1, 50)         # refused before anything was removed
     assert await kept.purge_loaded(*ROOM) == 1 and await kept.loaded_state(*ROOM) == (0, 50)
-    assert await kept.replace_loaded("acme", "r2", []) is None
+    assert await kept.replace_loaded("acme", "telegram", "r2", []) is None
+    assert await kept.replace_loaded("acme", "whatsapp", "r1", []) is None
     assert await kept.mark_read(*ROOM, "ana", ["live"], at=0.0) == 1
     assert await kept.purge_loaded(*ROOM) == 0                # a live line read at that time is not a loaded one
 
@@ -289,7 +299,7 @@ async def test_each_line_lives_its_own_retention():
         await kept.keep(line)
     await kept.replace_loaded(*ROOM, [row("old:1", at=now - 20 * DAY), row("old:2", at=now - 20 * DAY - 1)])
     assert await kept.expire(now=now, retention_days=10, loaded_retention_days=20) == 3
-    assert sorted(k[2] for k in kept._rows) == ["m1", "old:1"]
+    assert sorted(k[3] for k in kept._rows) == ["m1", "old:1"]
 
 
 @pytest.mark.parametrize("bad", [0, -1, None, True, "90", float("nan"), float("inf")], ids=lambda v: repr(v))
@@ -318,54 +328,113 @@ async def test_the_sweep_says_how_many_went(caplog):
 # ── the cross matrix, for the long store ──────────────────────────────────────────────────────────
 
 TENANTS = ["acme", "acme:r1", "*"]
-ROOMS = ["r1", "acme", "*"]
-CELLS = list(itertools.product(TENANTS, ROOMS))
+CHANNELS = ["telegram", "whatsapp"]
+ROOMS = ["r1", "acme", "telegram"]
+#: Every id is given on every channel, and one is a channel's name.
+CELLS = list(itertools.product(TENANTS, CHANNELS, ROOMS))
 
 
 async def _full() -> InMemoryGroupHistoryStore:
     kept = store(*CELLS)
-    for (t, r), who in itertools.product(CELLS, ("ana", "bia")):
-        await kept.keep(row(f"m-{who}", who, tenant=t, room=r, text=f"{t}|{r}|{who}", at=100))
-        await kept.keep(row(f"bot:{who}", "", tenant=t, room=r, kind=AUTHOR_BOT, answered=who, at=100))
-    for t, r in CELLS:
-        await kept.replace_loaded(t, r, [row("old:1", "bia", tenant=t, room=r, at=100)])
+    for (t, c, r), who in itertools.product(CELLS, ("ana", "bia")):
+        here = dict(tenant=t, channel=c, room=r, at=100)
+        await kept.keep(row(f"m-{who}", who, text=f"{t}|{c}|{r}|{who}", **here))
+        await kept.keep(row(f"bot:{who}", "", kind=AUTHOR_BOT, answered=who, **here))
+    for t, c, r in CELLS:
+        await kept.replace_loaded(t, c, r, [row("old:1", "bia", tenant=t, channel=c, room=r, at=100)])
     return kept
 
 
-async def _cell(kept, t, r) -> tuple:
-    return (await kept.stats(t, r), await _read(kept, t, r), await kept.loaded_state(t, r), await kept.last_line_at(t, r),
-            await kept.unread_authors(t, r, min_lines=1, read_before=1e9),
-            [line.text for line in await kept.unread_by_author(t, r, "ana", limit=9)],
-            r in await kept.rooms_of_author(t, "ana"), await kept.passes_since(t, since=1))
+async def _cell(kept, t, c, r) -> tuple:
+    here = (t, c, r)
+    return (await kept.stats(*here), await _read(kept, *here), await kept.loaded_state(*here),
+            await kept.last_line_at(*here), await kept.unread_authors(*here, min_lines=1, read_before=1e9),
+            [line.text for line in await kept.unread_by_author(*here, "ana", limit=9)],
+            (c, r) in await kept.rooms_of_author(t, "ana"))
 
 
 @pytest.mark.parametrize("cell", CELLS, ids=lambda c: "/".join(c))
 async def test_no_operation_on_one_room_reaches_another(cell):
-    t, r = cell
-    whole_room = [k for k in (await _full())._rows if k[:2] == cell]
+    t, c, r = cell
+    untouched = await _full()
+    before = {other: await _cell(untouched, *other) for other in CELLS}
     for name, act, gone in (
-            ("purge_room", lambda s: s.purge_room(t, r), lambda k: k[:2] == cell),
-            ("purge_loaded", lambda s: s.purge_loaded(t, r), lambda k: k[:2] == cell and k[2] == "old:1"),
-            ("replace_loaded", lambda s: s.replace_loaded(t, r, []), lambda k: k[:2] == cell and k[2] == "old:1"),
-            ("purge_author", lambda s: s.purge_author(t, "ana"), lambda k: k[0] == t and "ana" in k[2]),
+            ("purge_room", lambda s: s.purge_room(*cell), lambda k: k[:3] == cell),
+            ("purge_room_id", lambda s: s.purge_room_id(t, r), lambda k: (k[0], k[2]) == (t, r)),
+            ("purge_loaded", lambda s: s.purge_loaded(*cell), lambda k: k[:3] == cell and k[3] == "old:1"),
+            ("replace_loaded", lambda s: s.replace_loaded(*cell, []), lambda k: k[:3] == cell and k[3] == "old:1"),
+            ("purge_author", lambda s: s.purge_author(t, "ana"), lambda k: k[0] == t and "ana" in k[3]),
             ("purge_tenant", lambda s: s.purge_tenant(t), lambda k: k[0] == t),
-            ("mark_read", lambda s: s.mark_read(t, r, "ana", ["m-ana"], at=5.0), lambda k: False)):
+            ("mark_read", lambda s: s.mark_read(*cell, "ana", ["m-ana"], at=5.0), lambda k: False),
+            ("off", lambda s: _now(s.set_room_switch(*cell, False)), lambda k: False)):
         kept = await _full()
         rows = dict(kept._rows)
-        seen = {c: await _cell(kept, *c) for c in CELLS}
         await act(kept)
         assert {k for k in rows if k not in kept._rows} == {k for k in rows if gone(k)}, name
         for other in CELLS:
-            if other != cell and (other[0] != t or name in ("purge_loaded", "replace_loaded", "purge_room")):
-                assert await _cell(kept, *other) == seen[other], (name, other)
-    assert len(whole_room) == 5
+            if other != cell and not any(gone((*other, i)) for i in ("m-ana", "bot:ana", "old:1")):
+                assert await _cell(kept, *other) == before[other], (name, other)
+        assert await kept.passes_since(t, since=1) == int(name == "mark_read")
+
+
+async def _now(done) -> None:
+    """A step that is not a coroutine, as one."""
 
 
 async def test_reading_one_room_gives_only_its_own_lines():
-    kept = await _full()
-    for t, r in CELLS:
-        assert [line.text for line in await kept.unread_by_author(t, r, "ana", limit=9)] == [f"{t}|{r}|ana"]
-        assert await kept.stats(t, r) == (5, 100)
+    """Tenant × channel × room, the same ids on every channel, written in a random order through every door a
+    line has: whatever a reading door gives was written into that room."""
+    dice = random.Random(20)
+    w = World(*CELLS, max_chars=80)
+    written: "dict[tuple, list]" = {cell: [] for cell in CELLS}
+    for n in range(len(CELLS) * 12):
+        t, c, r = cell = dice.choice(CELLS)
+        who, text, i = dice.choice(("ana", "bia")), "|".join((*cell, str(n))), str(dice.randint(1, 9999))
+        where = dict(tenant_id=t, channel=dice.choice((c, c.title())), group_id=r)
+        door = dice.choice(("append", "append", "bot", "dropped", "bot line"))
+        if door == "append":
+            await w.buf.append(t, where["channel"], r, member(f"m{n}.{i}", who, text, ts=w.clock.now))
+        elif door == "bot":
+            await w.buf.append(t, c, r, bot(f"{n}.{i}", answered=who, text=text, ts=w.clock.now))
+        elif door == "dropped":
+            await keep_dropped_author(w.buf, message_id=f"d{n}", author_user_id=who, author_kind=AUTHOR_MEMBER,
+                                      text=text, **where)
+        else:
+            await keep_bot_line(w.buf, message_id=f"b{n}", text=text, answered_user_id=who, **where)
+        written[cell].append((text, door.startswith("bot"), who))
+        w.clock.now += 1
+    wide = HistoryReadLimits(days=9, lines=999, chars=99_999, bot_days=9, bot_lines=999)
+    for cell, said in written.items():
+        t, c, r = cell
+        given = dict(tenant_id=t, channel=c.upper(), group_id=r, keep_history=True, before=w.clock.now, limits=wide,
+                     row=lambda line: line.text)
+        assert [line.text for line in await room_history(w.buf, **given)] == [text for text, _b, _w in said]
+        assert [line.text for line in await room_history(w.buf, bot_only=True, **given)] == [
+            text for text, by_bot, _w in said if by_bot]
+        for who in ("ana", "bia"):
+            assert [line.text for line in await w.store.unread_by_author(*cell, who, limit=999)] == [
+                text for text, by_bot, by in said if not by_bot and by == who]
+        assert (await room_history_status(w.store, *cell, keep_history=True))["lines"] == len(said)
+
+
+async def test_turning_one_room_off_leaves_the_same_id_on_the_other_channel():
+    here, there = ("acme", "telegram", "r1"), ("acme", "whatsapp", "r1")
+    kept, rooms = store(here, there), Switches({here[1:]: True, there[1:]: True})
+    for _t, channel, _r in (here, there):
+        await kept.keep(row(channel=channel))
+    said: list = []
+    change = await _set(rooms, kept, False, channel="Telegram", said=said)
+    assert (change.ok, change.erased) == (True, 1) and rooms.rooms == {here[1:]: False, there[1:]: True}
+    assert said == [("changed", "acme"), ("erase", *here)]
+    assert [k[:3] for k in kept._rows] == [there] and await _read(kept, *there) == ["m1"]
+
+
+async def test_the_purge_of_a_room_takes_its_id_on_every_channel_from_both_stores():
+    w = World(("acme", "telegram", "r1"), ("acme", "whatsapp", "r1"), ("acme", "telegram", "r2"))
+    for c, r in (("telegram", "r1"), ("whatsapp", "r1"), ("telegram", "r2")):
+        await w.buf.append("acme", c, r, member("m1", "ana", ts=5.0))
+    assert await w.buf.purge_room("acme", "r1") == 2
+    assert [k[:3] for k in w.store._rows] == [("acme", "telegram", "r2")]
 
 
 # ── the buffer that also keeps ────────────────────────────────────────────────────────────────────
@@ -406,7 +475,7 @@ async def test_the_long_store_never_costs_the_turn(caplog):
     assert texts(unmasked.store) == [] and "12345678" not in caplog.text
 
 
-@pytest.mark.parametrize("op, ids", [("purge_author", ("acme", "ana")), ("purge_room", ROOM),
+@pytest.mark.parametrize("op, ids", [("purge_author", ("acme", "ana")), ("purge_room", ("acme", "r1")),
                                      ("purge_tenant", ("acme",))])
 async def test_a_purge_reaches_both_stores_and_says_when_one_did_not(caplog, op, ids):
     w = World()
@@ -504,8 +573,8 @@ async def test_the_older_conversation_and_its_ceilings(caplog):
 
     async def read(buf=w.buf, keep=True, **more):
         given = {**dict(before=now, limits=READ, row=lambda line: line.text), **more}
-        return [x.message_id for x in await room_history(buf, tenant_id="acme", group_id="r1", keep_history=keep,
-                                                         **given)]
+        return [x.message_id for x in await room_history(buf, tenant_id="acme", channel="telegram", group_id="r1",
+                                                         keep_history=keep, **given)]
 
     assert await read() == ["m2", "m3", "m4", "m5"]                              # four lines at the most
     assert await read(before=now - 20) == ["m1", "m2", "m3", "m4"]               # seven days, both ends exact
@@ -540,53 +609,59 @@ def test_does_the_bot_say_it_again():
 # ── the switch, and the erasure ───────────────────────────────────────────────────────────────────
 
 class Switches:
-    def __init__(self, **rooms):
-        self.rooms, self.patches, self.asked, self.gone = rooms, [], [], False
+    """The host's own table of rooms: ``{(channel, id): keep_history}`` of one tenant."""
+
+    def __init__(self, rooms):
+        self.rooms, self.patches, self.asked, self.gone = dict(rooms), [], [], False
 
     async def list_groups(self, tenant_id):
         self.asked.append(tenant_id)
-        return [SimpleNamespace(group_id=r, keep_history=on) for r, on in self.rooms.items()] * (tenant_id == "acme")
+        return [SimpleNamespace(channel=c, group_id=r, keep_history=on)
+                for (c, r), on in self.rooms.items()] * (tenant_id == "acme")
 
-    async def update_policy(self, tenant_id, group_id, patch):
-        self.patches.append((tenant_id, group_id, patch))
-        self.rooms.update({group_id: patch["keep_history"]})
+    async def update_policy(self, tenant_id, channel, group_id, patch):
+        self.patches.append((tenant_id, channel, group_id, patch))
+        self.rooms.update({(channel, group_id): patch["keep_history"]})
         return None if self.gone else SimpleNamespace(keep_history=patch["keep_history"])
 
 
-async def _set(rooms, kept, on, *, room="r1", tenant="acme", said=None, **more):
+R1, R2 = ("telegram", "r1"), ("telegram", "r2")
+
+
+async def _set(rooms, kept, on, *, room="r1", channel="telegram", tenant="acme", said=None, **more):
     said = [] if said is None else said
 
-    async def erase(tenant_id, group_id):
-        said.append(("erase", tenant_id, group_id))
+    async def erase(*ids):
+        said.append(("erase", *ids))
 
     given = {**dict(available=True, erasers={"notes": erase}, on_changed=lambda t: said.append(("changed", t))), **more}
-    return await set_room_history(rooms, kept, tenant, room, on, **given)
+    return await set_room_history(rooms, kept, tenant, channel, room, on, **given)
 
 
 async def test_turning_it_off_erases_that_room_and_no_other():
-    kept, rooms, said = store(ROOM, ("acme", "r2")), Switches(r1=False, r2=True), []
+    kept, rooms, said = store(ROOM, ("acme", *R2)), Switches({R1: False, R2: True}), []
     assert await _set(rooms, kept, True, said=said) == RoomHistoryChange(True, "", False, True, 0)
     await kept.keep(row())
     await kept.keep(row(room="r2"))
     assert said == [("changed", "acme")]
     assert await _set(rooms, kept, False, said=said) == RoomHistoryChange(True, "", True, False, 1)
-    assert said == [("changed", "acme")] * 2 + [("erase", "acme", "r1")]
-    assert [k[1] for k in kept._rows] == ["r2"]
+    assert said == [("changed", "acme")] * 2 + [("erase", *ROOM)]
+    assert [k[2] for k in kept._rows] == ["r2"]
     assert (await _set(rooms, None, False)).erased is None
 
 
 async def test_what_the_switch_refuses_and_nothing_moved():
-    kept, rooms = store(), Switches(r1=True)
+    kept, rooms = store(), Switches({R1: True})
     await kept.keep(row())
     for on in ("off", 0, 1, None):
         assert await _set(rooms, kept, on) == RoomHistoryChange(False, KEEP_HISTORY_INVALID)
     for available in (False, 1, None):
         assert await _set(rooms, kept, False, available=available) == RoomHistoryChange(False, HISTORY_UNAVAILABLE)
     assert rooms.asked == []
-    for where in (dict(room=""), dict(tenant="")):
+    for where in (dict(room=""), dict(tenant=""), dict(channel=""), dict(channel=None)):
         assert await _set(rooms, kept, False, **where) == RoomHistoryChange(False, GROUP_NOT_FOUND)
     assert rooms.asked == []
-    for where in (dict(room="r9"), dict(tenant="globex")):
+    for where in (dict(room="r9"), dict(tenant="globex"), dict(channel="whatsapp")):
         assert await _set(rooms, kept, False, **where) == RoomHistoryChange(False, GROUP_NOT_FOUND)
     assert rooms.patches == [] and len(kept._rows) == 1
     rooms.gone = True
@@ -597,9 +672,9 @@ async def test_what_the_switch_refuses_and_nothing_moved():
 async def test_an_erasure_that_failed_is_raised_after_the_switch_was_told():
     said = []
     with pytest.raises(RoomPurgeError) as refusal:
-        await _set(Switches(r1=True), Broken(), False, said=said)
+        await _set(Switches({R1: True}), Broken(), False, said=said)
     assert refusal.value.stores == {"history": "ConnectionError"}
-    assert said == [("changed", "acme"), ("erase", "acme", "r1")]
+    assert said == [("changed", "acme"), ("erase", *ROOM)]
 
     def broken(tenant_id):
         raise RuntimeError(SECRET)
@@ -607,15 +682,15 @@ async def test_an_erasure_that_failed_is_raised_after_the_switch_was_told():
     kept = store()
     await kept.keep(row())
     with pytest.raises(RuntimeError):
-        await _set(Switches(r1=True), kept, False, on_changed=broken)
+        await _set(Switches({R1: True}), kept, False, on_changed=broken)
     assert kept._rows == {}
 
 
 async def test_every_eraser_is_tried():
     done = []
 
-    async def good(tenant_id, group_id):
-        done.append((tenant_id, group_id))
+    async def good(*ids):
+        done.append(ids)
 
     kept = store()
     await kept.keep(row())
@@ -624,7 +699,7 @@ async def test_every_eraser_is_tried():
     assert refusal.value.stores == {"topics": "ConnectionError"} and done == [ROOM] and kept._rows == {}
     assert await erase_room_history(kept, *ROOM, erasers={}) == 0
     assert await erase_room_history(None, *ROOM, erasers={"notes": good}) is None
-    for where in (("", "r1"), ("acme", "")):
+    for where in (("", *R1), ("acme", "telegram", ""), ("acme", "", "r1"), ("acme", None, "r1")):
         with pytest.raises(RoomKeyError):
             await erase_room_history(kept, *where, erasers={"notes": good})
     assert done == [ROOM] * 2

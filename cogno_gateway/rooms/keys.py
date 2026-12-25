@@ -38,6 +38,7 @@ __all__ = [
     "RoomKeys",
     "SHAPES",
     "TENANT",
+    "channel_name",
 ]
 
 #: The shapes of a family, after ``<family>:<tenant>:``.
@@ -68,6 +69,12 @@ _SLOT = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
 
 class RoomKeyError(ValueError):
     """An id that cannot be part of a key. Says WHICH one, never its value."""
+
+
+def channel_name(channel: Any) -> str:
+    """A channel as everything a room keeps spells it: in lower case, ``""`` for ``None``. It is a name of
+    this library's and not an id somebody chose, so «Telegram» and «telegram» are one channel."""
+    return "" if channel is None else str(channel).lower()
 
 
 @dataclass(frozen=True)

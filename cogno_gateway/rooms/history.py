@@ -11,6 +11,9 @@ room turns it on.
 :class:`KeepingRoomBuffer`, asked on every write) and the room's own, which the store checks on every
 write (:meth:`GroupHistoryStore.keep`).
 
+**A room is a tenant, a channel and an id**, here as in the buffer: two channels may give two rooms the same
+id, and neither ever reads, counts or erases the other's lines.
+
 **What is kept**: one row per message, under the provider's id (that is what makes it once), with the
 author and their KIND, the text, the time and, on a bot line, whom it answered. Never media, a vote or a
 reaction. The text is masked by the host's ``redact`` BEFORE it is cut, so a number is never stored in half
@@ -42,12 +45,13 @@ from typing import (
     Optional,
     Protocol,
     Sequence,
+    Tuple,
     runtime_checkable,
 )
 
 from cogno_gateway.rooms._numbers import finite, positive, whole
 from cogno_gateway.rooms.buffer import RoomBuffer, RoomLine
-from cogno_gateway.rooms.keys import RoomKeyError
+from cogno_gateway.rooms.keys import RoomKeyError, channel_name
 
 __all__ = [
     "AUTHOR_BOT",
@@ -136,7 +140,7 @@ def bot_poll_line(question: str, options: "Sequence[str]", *, marker: str = "pol
 
 @dataclass(frozen=True, repr=False)
 class HistoryLine:
-    """One stored message: where (``tenant_id``, ``group_id``, ``channel``), its provider id, who wrote it
+    """One stored message: where (``tenant_id``, ``channel``, ``group_id``), its provider id, who wrote it
     and of which KIND, the text ALREADY masked, when, and on a bot line whom it answered and which message
     it replied to. Its ``repr`` has no text and no id."""
 
@@ -171,7 +175,7 @@ def line_from_room(tenant_id: str, channel: str, group_id: str, line: RoomLine, 
     is_bot = line.from_bot is True
     return HistoryLine(
         tenant_id=tenant_id, group_id=group_id, message_id=str(line.message_id),
-        channel=str(channel or ""), author_user_id="" if is_bot else str(line.author_id or ""),
+        channel=channel_name(channel), author_user_id="" if is_bot else str(line.author_id or ""),
         author_kind=AUTHOR_BOT if is_bot else AUTHOR_MEMBER,
         text=masked_text(line.text, redact=redact, max_chars=max_chars),
         at=float(line.ts or clock()), answered_user_id=str(line.answered or "") if is_bot else "",
@@ -182,68 +186,78 @@ def line_from_room(tenant_id: str, channel: str, group_id: str, line: RoomLine, 
 
 @runtime_checkable
 class GroupHistoryStore(Protocol):
-    """The long store. A tenant and a room in every question about a room; a tenant in every other."""
+    """The long store. A tenant, a channel and a room in every question about a room; a tenant in every other.
+    A line's ``channel`` arrives in lower case (:func:`~cogno_gateway.rooms.keys.channel_name`)."""
 
     async def keep(self, line: HistoryLine) -> bool:
-        """Store ONE line, once per (tenant, room, message id), and only when the room's own switch is on."""
+        """Store ONE line, once per (tenant, channel, room, message id), and only when the room's own switch
+        is on."""
         ...
 
-    async def stats(self, tenant_id: str, group_id: str) -> "tuple[int, Optional[float]]":
+    async def stats(self, tenant_id: str, channel: str, group_id: str) -> "tuple[int, Optional[float]]":
         """How many lines the room has, and when the oldest is from."""
         ...
 
-    async def read_room(self, tenant_id: str, group_id: str, *, since: float, before: float, limit: int,
-                        bot_only: bool = False) -> "list[RoomLine]":
+    async def read_room(self, tenant_id: str, channel: str, group_id: str, *, since: float, before: float,
+                        limit: int, bot_only: bool = False) -> "list[RoomLine]":
         """The newest ``limit`` lines in ``[since, before)``, OLDEST first: the bot's, and those of people who
         are registered and enabled now, each under the name their registration has now."""
         ...
 
-    async def rooms_of_author(self, tenant_id: str, author_user_id: str) -> "list[str]":
-        """In which rooms of the tenant this person has lines, whoever they are now."""
+    async def rooms_of_author(self, tenant_id: str, author_user_id: str) -> "list[tuple[str, str]]":
+        """In which rooms of the tenant this person has lines, whoever they are now: each a channel and a
+        room."""
         ...
 
-    async def loaded_state(self, tenant_id: str, group_id: str) -> "tuple[int, Optional[float]]":
+    async def loaded_state(self, tenant_id: str, channel: str,
+                           group_id: str) -> "tuple[int, Optional[float]]":
         """How many lines were LOADED from an exported conversation, and when the first one kept live is
         from."""
         ...
 
-    async def replace_loaded(self, tenant_id: str, group_id: str,
+    async def replace_loaded(self, tenant_id: str, channel: str, group_id: str,
                              lines: "Sequence[HistoryLine]") -> "Optional[tuple[int, int]]":
         """Put ``lines`` in the place of whatever was loaded before, all or nothing, already marked as read.
         ``(removed, stored)``, or ``None`` with nothing touched when the room keeps no history. A line
         whose id a live one already has is not stored."""
         ...
 
-    async def purge_loaded(self, tenant_id: str, group_id: str) -> int:
+    async def purge_loaded(self, tenant_id: str, channel: str, group_id: str) -> int:
         """Erase what was loaded into the room, and nothing it kept live."""
         ...
 
-    async def last_line_at(self, tenant_id: str, group_id: str) -> "Optional[float]":
+    async def last_line_at(self, tenant_id: str, channel: str, group_id: str) -> "Optional[float]":
         """When ANYBODY last wrote, the bot and an unregistered author included."""
         ...
 
-    async def unread_authors(self, tenant_id: str, group_id: str, *, min_lines: int,
+    async def unread_authors(self, tenant_id: str, channel: str, group_id: str, *, min_lines: int,
                              read_before: float) -> "list[str]":
         """Which members have ``min_lines`` unread lines or more and were not read at or after
         ``read_before``. Like the next two, only for a room that keeps history AND learns."""
         ...
 
-    async def unread_by_author(self, tenant_id: str, group_id: str, author_user_id: str, *,
+    async def unread_by_author(self, tenant_id: str, channel: str, group_id: str, author_user_id: str, *,
                                limit: int) -> "list[RoomLine]":
         """ONE member's unread lines, oldest first. Nobody else's line is ever in it."""
         ...
 
-    async def mark_read(self, tenant_id: str, group_id: str, author_user_id: str,
+    async def mark_read(self, tenant_id: str, channel: str, group_id: str, author_user_id: str,
                         message_ids: "Sequence[str]", *, at: float) -> int:
         """Mark that member's lines as read; how many were not already."""
         ...
 
     async def passes_since(self, tenant_id: str, *, since: float) -> int:
-        """How many person-and-room pairs of the tenant were read since then."""
+        """How many pairs of a person and a room of the tenant were read since then."""
         ...
 
-    async def purge_room(self, tenant_id: str, group_id: str) -> int:
-        """Every line of the room. A purge refuses a blank id: it never answers 0 for nobody."""
+    async def purge_room(self, tenant_id: str, channel: str, group_id: str) -> int:
+        """Every line of ONE room, on its own channel. A purge refuses a blank id: it never answers 0 for
+        nobody."""
+        ...
+
+    async def purge_room_id(self, tenant_id: str, group_id: str) -> int:
+        """Every line of the tenant's rooms with this id, on every channel: what the purge of a room erases
+        in the buffer (:meth:`~cogno_gateway.rooms.buffer.RoomBuffer.purge_room`)."""
         ...
 
     async def purge_author(self, tenant_id: str, author_user_id: str) -> int:
@@ -266,6 +280,16 @@ def _required(**ids: Any) -> None:
             raise RoomKeyError(f"{name} is required")
 
 
+#: A room (tenant, channel, id), and one line of it (the same, and the message's id).
+_RoomKey = Tuple[str, str, str]
+_LineKey = Tuple[str, str, str, str]
+
+
+def _room_key(tenant_id: str, channel: str, group_id: str) -> _RoomKey:
+    """The ONE spelling of a room, for whatever is written or asked about it."""
+    return tenant_id, channel_name(channel), group_id
+
+
 class InMemoryGroupHistoryStore:
     """The store inside one process, for development and tests. The room's switches and the people's names,
     which a database joins from their own tables, are set by hand here.
@@ -278,11 +302,12 @@ class InMemoryGroupHistoryStore:
         is_loaded("", prefix=loaded_prefix)
         self._canonical = canonical_person
         self._loaded_prefix = loaded_prefix
-        self._rows: "dict[tuple[str, str, str], HistoryLine]" = {}
-        self._on: "set[tuple[str, str]]" = set()
-        self._learn: "set[tuple[str, str]]" = set()
+        #: Everything about a room is under its :func:`_room_key`; a line's key adds its message id.
+        self._rows: "dict[_LineKey, HistoryLine]" = {}
+        self._on: "set[_RoomKey]" = set()
+        self._learn: "set[_RoomKey]" = set()
         self._people: "dict[tuple[str, str], str]" = {}
-        self._read_at: "dict[tuple[str, str, str], float]" = {}
+        self._read_at: "dict[_LineKey, float]" = {}
 
     # ── what a database has in other tables ──────────────────────────────────────────────────────
     def set_person(self, tenant_id: str, user_id: str, label: str, *, enabled: bool = True) -> None:
@@ -294,15 +319,15 @@ class InMemoryGroupHistoryStore:
         else:
             self._people.pop((tenant_id, user_id), None)
 
-    def set_room_switch(self, tenant_id: str, group_id: str, on: bool) -> None:
+    def set_room_switch(self, tenant_id: str, channel: str, group_id: str, on: bool) -> None:
         """Does this room keep history?"""
-        _required(tenant_id=tenant_id, group_id=group_id)
-        (self._on.add if on is True else self._on.discard)((tenant_id, group_id))
+        _required(tenant_id=tenant_id, channel=channel, group_id=group_id)
+        (self._on.add if on is True else self._on.discard)(_room_key(tenant_id, channel, group_id))
 
-    def set_learn_switch(self, tenant_id: str, group_id: str, on: bool) -> None:
+    def set_learn_switch(self, tenant_id: str, channel: str, group_id: str, on: bool) -> None:
         """May this room's lines be read by the learning step?"""
-        _required(tenant_id=tenant_id, group_id=group_id)
-        (self._learn.add if on is True else self._learn.discard)((tenant_id, group_id))
+        _required(tenant_id=tenant_id, channel=channel, group_id=group_id)
+        (self._learn.add if on is True else self._learn.discard)(_room_key(tenant_id, channel, group_id))
 
     # ── the store ────────────────────────────────────────────────────────────────────────────────
     def _forms(self, user_id: str) -> "set[str]":
@@ -310,35 +335,38 @@ class InMemoryGroupHistoryStore:
         has no author."""
         return {form for form in (user_id, self._canonical(user_id)) if form} if user_id else set()
 
-    def _room(self, tenant_id: str, group_id: str) -> "list[HistoryLine]":
-        return [r for k, r in self._rows.items() if k[:2] == (tenant_id, group_id)]
+    def _room(self, tenant_id: str, channel: str, group_id: str) -> "dict[_LineKey, HistoryLine]":
+        """The lines of ONE room, by key: every question about a room is asked of this."""
+        room = _room_key(tenant_id, channel, group_id)
+        return {k: r for k, r in self._rows.items() if k[:3] == room}
 
-    def _delete(self, keys: "Collection[tuple[str, str, str]]") -> int:
+    def _delete(self, keys: "Collection[_LineKey]") -> int:
         for k in keys:
             del self._rows[k]
             self._read_at.pop(k, None)          # the mark is a column of the row: it goes with it
         return len(keys)
 
     async def keep(self, line: HistoryLine) -> bool:
-        _required(tenant_id=line.tenant_id, group_id=line.group_id)
+        _required(tenant_id=line.tenant_id, channel=line.channel, group_id=line.group_id)
         if finite(line.at) is None:
             raise ValueError("a line's time must be a finite number")
-        key = (line.tenant_id, line.group_id, line.message_id)
-        if key[:2] not in self._on or key in self._rows:
+        room = _room_key(line.tenant_id, line.channel, line.group_id)
+        key = (*room, line.message_id)
+        if room not in self._on or key in self._rows:
             return False
         self._rows[key] = line
         return True
 
-    async def stats(self, tenant_id: str, group_id: str) -> "tuple[int, Optional[float]]":
-        ats = [r.at for r in self._room(tenant_id, group_id)]
+    async def stats(self, tenant_id: str, channel: str, group_id: str) -> "tuple[int, Optional[float]]":
+        ats = [r.at for r in self._room(tenant_id, channel, group_id).values()]
         return len(ats), min(ats, default=None)
 
-    async def read_room(self, tenant_id: str, group_id: str, *, since: float, before: float, limit: int,
-                        bot_only: bool = False) -> "list[RoomLine]":
-        if (tenant_id, group_id) not in self._on or limit <= 0:
+    async def read_room(self, tenant_id: str, channel: str, group_id: str, *, since: float, before: float,
+                        limit: int, bot_only: bool = False) -> "list[RoomLine]":
+        if _room_key(tenant_id, channel, group_id) not in self._on or limit <= 0:
             return []
         out: "list[RoomLine]" = []
-        for r in self._room(tenant_id, group_id):
+        for r in self._room(tenant_id, channel, group_id).values():
             if not since <= r.at < before:
                 continue
             is_bot = r.author_kind == AUTHOR_BOT
@@ -351,83 +379,79 @@ class InMemoryGroupHistoryStore:
         out.sort(key=lambda line: line.ts)
         return out[-limit:]
 
-    async def rooms_of_author(self, tenant_id: str, author_user_id: str) -> "list[str]":
+    async def rooms_of_author(self, tenant_id: str, author_user_id: str) -> "list[tuple[str, str]]":
         forms = self._forms(author_user_id)
-        return sorted({k[1] for k, r in self._rows.items()
+        return sorted({k[1:3] for k, r in self._rows.items()
                        if k[0] == tenant_id and r.author_user_id in forms})
 
-    def _is_loaded(self, key: "tuple[str, str, str]") -> bool:
+    def _is_loaded(self, key: _LineKey) -> bool:
         """The id AND the mark a load writes: a live line may have any id its sender's app chose."""
-        return is_loaded(key[2], prefix=self._loaded_prefix) and self._read_at.get(key) == 0.0
+        return is_loaded(key[3], prefix=self._loaded_prefix) and self._read_at.get(key) == 0.0
 
-    async def loaded_state(self, tenant_id: str, group_id: str) -> "tuple[int, Optional[float]]":
-        loaded, live = 0, []
-        for k, r in self._rows.items():
-            if k[:2] == (tenant_id, group_id):
-                if self._is_loaded(k):
-                    loaded += 1
-                else:
-                    live.append(r.at)
-        return loaded, min(live, default=None)
+    async def loaded_state(self, tenant_id: str, channel: str,
+                           group_id: str) -> "tuple[int, Optional[float]]":
+        room = self._room(tenant_id, channel, group_id)
+        live = [r.at for k, r in room.items() if not self._is_loaded(k)]
+        return len(room) - len(live), min(live, default=None)
 
-    async def replace_loaded(self, tenant_id: str, group_id: str,
+    async def replace_loaded(self, tenant_id: str, channel: str, group_id: str,
                              lines: "Sequence[HistoryLine]") -> "Optional[tuple[int, int]]":
-        room = (tenant_id, group_id)
+        room = _room_key(tenant_id, channel, group_id)
         if room not in self._on:
             return None
-        if any((line.tenant_id, line.group_id) != room or finite(line.at) is None for line in lines):
+        if any(_room_key(line.tenant_id, line.channel, line.group_id) != room or finite(line.at) is None
+               for line in lines):
             raise ValueError("every loaded line must be of this room and have a time")
-        removed = await self.purge_loaded(tenant_id, group_id)
+        removed = await self.purge_loaded(tenant_id, channel, group_id)
         stored = 0
         for line in lines:
-            key = (tenant_id, group_id, line.message_id)
+            key = (*room, line.message_id)
             if key not in self._rows:
                 self._rows[key] = line
                 self._read_at[key] = 0.0
                 stored += 1
         return removed, stored
 
-    async def purge_loaded(self, tenant_id: str, group_id: str) -> int:
-        return self._delete([k for k in self._rows
-                             if k[:2] == (tenant_id, group_id) and self._is_loaded(k)])
+    async def purge_loaded(self, tenant_id: str, channel: str, group_id: str) -> int:
+        return self._delete([k for k in self._room(tenant_id, channel, group_id) if self._is_loaded(k)])
 
-    def _learnable(self, tenant_id: str, group_id: str) -> "list[tuple[HistoryLine, Optional[float]]]":
+    def _learnable(self, tenant_id: str, channel: str,
+                   group_id: str) -> "list[tuple[HistoryLine, Optional[float]]]":
         """The lines the learning step may read, each with when it was read (``None``: not yet)."""
-        room = (tenant_id, group_id)
+        room = _room_key(tenant_id, channel, group_id)
         if room not in self._on or room not in self._learn:
             return []
-        return [(r, self._read_at.get(k)) for k, r in self._rows.items()
-                if k[:2] == room and r.author_kind == AUTHOR_MEMBER
-                and self._people.get((tenant_id, r.author_user_id))]
+        return [(r, self._read_at.get(k)) for k, r in self._room(tenant_id, channel, group_id).items()
+                if r.author_kind == AUTHOR_MEMBER and self._people.get((tenant_id, r.author_user_id))]
 
-    async def last_line_at(self, tenant_id: str, group_id: str) -> "Optional[float]":
-        return max((r.at for r in self._room(tenant_id, group_id)), default=None)
+    async def last_line_at(self, tenant_id: str, channel: str, group_id: str) -> "Optional[float]":
+        return max((r.at for r in self._room(tenant_id, channel, group_id).values()), default=None)
 
-    async def unread_authors(self, tenant_id: str, group_id: str, *, min_lines: int,
+    async def unread_authors(self, tenant_id: str, channel: str, group_id: str, *, min_lines: int,
                              read_before: float) -> "list[str]":
         marks: "dict[str, list[Optional[float]]]" = {}
-        for r, mark in self._learnable(tenant_id, group_id):
+        for r, mark in self._learnable(tenant_id, channel, group_id):
             marks.setdefault(r.author_user_id, []).append(mark)
         return sorted(who for who, at in marks.items()
                       if sum(m is None for m in at) >= min_lines
                       and all(m is None or m < read_before for m in at))
 
-    async def unread_by_author(self, tenant_id: str, group_id: str, author_user_id: str, *,
+    async def unread_by_author(self, tenant_id: str, channel: str, group_id: str, author_user_id: str, *,
                                limit: int) -> "list[RoomLine]":
         if limit <= 0:
             return []
-        rows = [r for r, mark in self._learnable(tenant_id, group_id)
+        rows = [r for r, mark in self._learnable(tenant_id, channel, group_id)
                 if r.author_user_id == author_user_id and mark is None]
         rows.sort(key=lambda r: (r.at, r.message_id))
         return [RoomLine(message_id=r.message_id, author_id=r.author_user_id,
                          author_label=self._people[(tenant_id, author_user_id)], text=r.text, ts=r.at)
                 for r in rows[:limit]]
 
-    async def mark_read(self, tenant_id: str, group_id: str, author_user_id: str,
+    async def mark_read(self, tenant_id: str, channel: str, group_id: str, author_user_id: str,
                         message_ids: "Sequence[str]", *, at: float) -> int:
         n = 0
         for mid in message_ids:
-            key = (tenant_id, group_id, mid)
+            key = (*_room_key(tenant_id, channel, group_id), mid)
             row = self._rows.get(key)
             if (row is not None and row.author_kind == AUTHOR_MEMBER
                     and row.author_user_id == author_user_id and key not in self._read_at):
@@ -436,12 +460,16 @@ class InMemoryGroupHistoryStore:
         return n
 
     async def passes_since(self, tenant_id: str, *, since: float) -> int:
-        return len({(k[1], self._rows[k].author_user_id) for k, at in self._read_at.items()
+        return len({(k[1:3], self._rows[k].author_user_id) for k, at in self._read_at.items()
                     if k[0] == tenant_id and at >= since})
 
-    async def purge_room(self, tenant_id: str, group_id: str) -> int:
+    async def purge_room(self, tenant_id: str, channel: str, group_id: str) -> int:
+        _required(tenant_id=tenant_id, channel=channel, group_id=group_id)
+        return self._delete(self._room(tenant_id, channel, group_id))
+
+    async def purge_room_id(self, tenant_id: str, group_id: str) -> int:
         _required(tenant_id=tenant_id, group_id=group_id)
-        return self._delete([k for k in self._rows if k[:2] == (tenant_id, group_id)])
+        return self._delete([k for k in self._rows if (k[0], k[2]) == (tenant_id, group_id)])
 
     async def purge_author(self, tenant_id: str, author_user_id: str) -> int:
         _required(tenant_id=tenant_id, author_user_id=author_user_id)
@@ -512,7 +540,7 @@ class KeepingRoomBuffer:
         try:
             await self._store.keep(HistoryLine(
                 tenant_id=tenant_id, group_id=group_id, message_id=str(message_id or ""),
-                channel=str(channel or ""), author_user_id=str(author_user_id), author_kind=author_kind,
+                channel=channel_name(channel), author_user_id=str(author_user_id), author_kind=author_kind,
                 text=masked_text(text, redact=self._redact, max_chars=self._max), at=self._clock(),
                 answered_user_id=str(answered_user_id or "")))
         except Exception as exc:  # noqa: BLE001 — the long store never costs what already happened
@@ -530,7 +558,7 @@ class KeepingRoomBuffer:
                 _write_failed("keep", type(exc).__name__)
         return kept
 
-    async def _purge_both(self, op: str, *ids: str) -> int:
+    async def _purge_both(self, op: str, *ids: str, stored_op: str = "") -> int:
         failed: "dict[str, str]" = {}
         gone = 0
         try:
@@ -538,7 +566,7 @@ class KeepingRoomBuffer:
         except Exception as exc:  # noqa: BLE001 — the other store is still tried
             failed["buffer"] = type(exc).__name__
         try:
-            await getattr(self._store, op)(*ids)
+            await getattr(self._store, stored_op or op)(*ids)
         except Exception as exc:  # noqa: BLE001 — see swallow_purge_errors
             _write_failed(op, type(exc).__name__)
             if not self._swallow:
@@ -551,7 +579,7 @@ class KeepingRoomBuffer:
         return await self._purge_both("purge_author", tenant_id, author_id)
 
     async def purge_room(self, tenant_id: str, room: str) -> int:
-        return await self._purge_both("purge_room", tenant_id, room)
+        return await self._purge_both("purge_room", tenant_id, room, stored_op="purge_room_id")
 
     async def purge_tenant(self, tenant_id: str) -> int:
         return await self._purge_both("purge_tenant", tenant_id)
@@ -631,8 +659,8 @@ class HistoryReadLimits:
             whole(getattr(self, name), name)
 
 
-async def room_history(buffer: object, *, tenant_id: str, group_id: str, keep_history: bool, before: float,
-                       limits: HistoryReadLimits, row: "Callable[[RoomLine], str]",
+async def room_history(buffer: object, *, tenant_id: str, channel: str, group_id: str, keep_history: bool,
+                       before: float, limits: HistoryReadLimits, row: "Callable[[RoomLine], str]",
                        bot_only: bool = False) -> "list[RoomLine]":
     """The room's OLDER conversation, oldest first, or ``[]``, which is what every refusal and every failure
     is.
@@ -649,8 +677,8 @@ async def room_history(buffer: object, *, tenant_id: str, group_id: str, keep_hi
     days = limits.bot_days if bot_only else limits.days
     try:
         lines = list(await buffer.history.read_room(
-            tenant_id, group_id, since=float(before) - days * _DAY_S, before=float(before),
-            limit=limits.bot_lines if bot_only else limits.lines, bot_only=bot_only))
+            tenant_id, channel_name(channel), group_id, since=float(before) - days * _DAY_S,
+            before=float(before), limit=limits.bot_lines if bot_only else limits.lines, bot_only=bot_only))
         if bot_only:
             return lines
         kept: "list[RoomLine]" = []
@@ -691,16 +719,16 @@ HISTORY_UNAVAILABLE = "group_history_unavailable"
 KEEP_HISTORY_INVALID = "keep_history_invalid"
 GROUP_NOT_FOUND = "group_not_found"
 
-#: One more thing to erase with a room's lines: ``await erase(tenant_id, group_id)``.
-RoomEraser = Callable[[str, str], Awaitable[Any]]
+#: One more thing to erase with a room's lines: ``await erase(tenant_id, channel, group_id)``.
+RoomEraser = Callable[[str, str, str], Awaitable[Any]]
 
 
 class RoomSwitches(Protocol):
-    """Where a room's own switch lives. A room has ``group_id`` and ``keep_history``."""
+    """Where a room's own switch lives. A room has ``channel``, ``group_id`` and ``keep_history``."""
 
     async def list_groups(self, tenant_id: str) -> "Sequence[Any]": ...
 
-    async def update_policy(self, tenant_id: str, group_id: str,
+    async def update_policy(self, tenant_id: str, channel: str, group_id: str,
                             patch: "Mapping[str, Any]") -> "Optional[Any]": ...
 
 
@@ -717,24 +745,25 @@ class RoomHistoryChange:
     erased: "Optional[int]" = 0
 
 
-async def erase_room_history(history: "Optional[GroupHistoryStore]", tenant_id: str, group_id: str, *,
-                             erasers: "Mapping[str, RoomEraser]") -> "Optional[int]":
+async def erase_room_history(history: "Optional[GroupHistoryStore]", tenant_id: str, channel: str,
+                             group_id: str, *, erasers: "Mapping[str, RoomEraser]") -> "Optional[int]":
     """Erase every kept line of ONE room and, after the lines, whatever else the host derived from them: each
     of ``erasers``, by name (``{}`` says there is nothing). Returns how many LINES went, ``None`` without a
     store.
 
     Every one is tried; the ones that failed are raised together as :class:`RoomPurgeError`."""
-    _required(tenant_id=tenant_id, group_id=group_id)
+    _required(tenant_id=tenant_id, channel=channel, group_id=group_id)
+    channel = channel_name(channel)
     failed: "dict[str, str]" = {}
     erased: "Optional[int]" = None
     if history is not None:
         try:
-            erased = int(await history.purge_room(tenant_id, group_id))
+            erased = int(await history.purge_room(tenant_id, channel, group_id))
         except Exception as exc:  # noqa: BLE001 — raised below, after the others were tried
             failed["history"] = type(exc).__name__
     for name, erase in erasers.items():
         try:
-            await erase(tenant_id, group_id)
+            await erase(tenant_id, channel, group_id)
         except Exception as exc:  # noqa: BLE001 — same
             failed[name] = type(exc).__name__
     if failed:
@@ -743,7 +772,8 @@ async def erase_room_history(history: "Optional[GroupHistoryStore]", tenant_id: 
 
 
 async def set_room_history(rooms: RoomSwitches, history: "Optional[GroupHistoryStore]", tenant_id: str,
-                           group_id: str, on: bool, *, available: bool, erasers: "Mapping[str, RoomEraser]",
+                           channel: str, group_id: str, on: bool, *, available: bool,
+                           erasers: "Mapping[str, RoomEraser]",
                            on_changed: "Callable[[str], Any]") -> RoomHistoryChange:
     """Turn a room's history on or off: the ONE mechanism every surface of the host shares.
 
@@ -760,12 +790,14 @@ async def set_room_history(rooms: RoomSwitches, history: "Optional[GroupHistoryS
     if available is not True:
         return RoomHistoryChange(ok=False, reason=HISTORY_UNAVAILABLE)
     prior = None
-    if tenant_id and group_id:
-        prior = next((g for g in await rooms.list_groups(tenant_id) if g.group_id == group_id), None)
+    channel = channel_name(channel)
+    if tenant_id and channel and group_id:
+        prior = next((g for g in await rooms.list_groups(tenant_id)
+                      if channel_name(g.channel) == channel and g.group_id == group_id), None)
     if prior is None:
         return RoomHistoryChange(ok=False, reason=GROUP_NOT_FOUND)
     before = bool(getattr(prior, "keep_history", False))
-    updated = await rooms.update_policy(tenant_id, group_id, {"keep_history": on})
+    updated = await rooms.update_policy(tenant_id, channel, group_id, {"keep_history": on})
     if updated is None:
         return RoomHistoryChange(ok=False, reason=GROUP_NOT_FOUND)
     erased: "Optional[int]" = 0
@@ -773,13 +805,13 @@ async def set_room_history(rooms: RoomSwitches, history: "Optional[GroupHistoryS
         on_changed(tenant_id)
     finally:
         if not on:
-            erased = await erase_room_history(history, tenant_id, group_id, erasers=erasers)
+            erased = await erase_room_history(history, tenant_id, channel, group_id, erasers=erasers)
     return RoomHistoryChange(ok=True, before=before, after=bool(getattr(updated, "keep_history", on)),
                              erased=erased)
 
 
-async def room_history_status(history: "Optional[GroupHistoryStore]", tenant_id: str, group_id: str, *,
-                              keep_history: bool) -> "dict[str, Any]":
+async def room_history_status(history: "Optional[GroupHistoryStore]", tenant_id: str, channel: str,
+                              group_id: str, *, keep_history: bool) -> "dict[str, Any]":
     """What a panel shows: the room's switch (passed in: it is the room's, not this store's), how many
     ``lines`` are kept and ``since`` when. Both are ``None``, never ``0``, when there is no store or it cannot
     be read."""
@@ -787,7 +819,7 @@ async def room_history_status(history: "Optional[GroupHistoryStore]", tenant_id:
     since: "Optional[float]" = None
     if history is not None:
         try:
-            count, oldest = await history.stats(tenant_id, group_id)
+            count, oldest = await history.stats(tenant_id, channel_name(channel), group_id)
             lines, since = int(count), oldest
         except Exception as exc:  # noqa: BLE001 — a failure is not known, never zero
             log.warning("event=group_history_read_failed op=status error=%s", type(exc).__name__)
