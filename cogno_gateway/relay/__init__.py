@@ -17,7 +17,8 @@ message is not the reply of a turn:
 
 Three rules hold in all of them. Nothing is sent without a recipient the caller resolved. A send that
 failed, or whose answer was lost, is never reported as delivered, and one that may have arrived is never
-sent again on its own. No text of a message, address, name or exception text enters a log line.
+sent again on its own (but for the notice that begins a conversation, and :mod:`~cogno_gateway.relay.handoff`
+says why). No text of a message, address, name or exception text enters a log line.
 
 Nothing here reads an environment variable, opens a connection of its own or knows a language: the store,
 the registry of channels, the wording and the limits are the host's, and arrive as arguments. Import from

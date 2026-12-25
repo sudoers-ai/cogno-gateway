@@ -441,6 +441,57 @@ that means something else by an unmarked author or by a cap of zero says so with
 and the order of the steps from the webhook to the turn, is in
 [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#10-group-rooms-from-the-webhook-to-a-turn).
 
+## Messages outside a turn
+
+`cogno_gateway.relay` is for what is not the reply of a turn. A reply goes back where the message came from;
+a notice, a reminder or a message to a colleague needs an address first, and an honest answer to "did it go
+out?" afterwards.
+
+```python
+import asyncio
+from types import SimpleNamespace
+
+from cogno_gateway import SendResult
+from cogno_gateway.relay.delivery import DeliveryState
+from cogno_gateway.relay.notifier import Address, Notifier
+
+
+class Printer:
+    """Stands for a channel adapter: anything with a ``name`` and a ``send``."""
+    name = "telegram"
+
+    async def send(self, recipient, message):
+        print(recipient, "<-", message.text)
+        return SendResult(ok=True, message_ids=["1"])
+
+
+class Channels:
+    """The host's live channels."""
+    def for_provider(self, tenant_id, provider):
+        if (tenant_id, provider) == ("acme", "telegram"):
+            return SimpleNamespace(tenant_id="acme", provider="telegram", channel=Printer())
+
+
+async def main():
+    notifier = Notifier(Channels(), is_rehearsal=None)
+    sent = await notifier.to_person("acme", Address("chat-1", "telegram"), "The report is ready.")
+    assert sent.state is DeliveryState.SENT
+    lost = await notifier.to_person("acme", Address("chat-1", "whatsapp"), "The report is ready.")
+    print(lost.state.value, lost.reason)          # not_sent no_channel
+
+
+asyncio.run(main())
+```
+
+`SENT` is the only state that is true. `NOT_SENT` certainly did not arrive and may be tried again;
+`UNKNOWN` may have arrived, so it is neither reported as delivered nor sent again.
+
+Import each part by its module: `handoff` passes a conversation to a person of the team and brings it back,
+`preferred` picks one channel for a person who has several, `send_ledger` keeps the agent quiet while somebody
+of the team answers from their own phone, `media` serves a file behind a link. What a host passes to each, and
+what it must do for a message never to reach the wrong person, is in
+[`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#11-messages-outside-a-turn).
+
 ## Install
 
 ```bash

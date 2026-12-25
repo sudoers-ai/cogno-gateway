@@ -31,6 +31,34 @@
   it out: the widget is open.
 
 ### Added
+- **`cogno_gateway.relay`: messages to people who did not just write, and the people who answer in the
+  agent's place.** Imported by its path (`from cogno_gateway.relay.handoff import HumanRelay`); no new
+  dependency, and what loosens a rule is an option with a name.
+  - `delivery`: what became of a send, in four answers: sent, rehearsed, not sent, or unknown. Only the
+    first is true. `may_have_arrived` reads what a channel returned or raised, and an answer in no list is a
+    doubt.
+  - `notifier.Notifier`: a notice, a file, a clip or a poll to a person or a room. It needs an `Address` the
+    caller resolved and refuses one with no provider, a channel key that is gone, and a channel of another
+    company or family. `prepare`, `on_sent`, `on_usage`, `on_told` and `keep_note` are the host's, and none
+    of them can cost a message that already left.
+  - `preferred.PreferredChannel`: one person on several channels. The other channel is tried only when the
+    first certainly delivered nothing; a doubt is named in the result and is the only channel tried again.
+  - `handoff.HumanRelay`: a conversation goes to a person and comes back. One conversation per attendant, a
+    queue, a reminder and two clocks, over a `HandoffStore` whose steps are atomic. A conversation begins only
+    when the channel ACCEPTED the notice to the attendant: until then what the contact writes is kept, and a
+    notice in doubt is said again. `relay` has to be told when a message ARRIVED: what an attendant wrote
+    before that notice is carried nowhere (`late`). Nobody attends one conversation and is the contact of
+    another. The words are the host's (`wording.Wording`), and so are the roles, the commands and the times.
+  - `send_ledger.SendLedger`: somebody of the team answers from their own phone, and the agent waits. Every
+    reading of the store has a third answer for a store that is down, and `agent_may_answer` makes the host say
+    what the agent does then (`when_unknown=`, with no default). Redis from 2.6.12 on, and not a cluster.
+  - `records` and `media`: a contact passed to the sales team, taken once; and a file behind a link that
+    serves it for a while and a number of times.
+  - New log events: `notice_sent`, `notice_rehearsed`, `notice_not_sent`, `notice_hook_failed`,
+    `preferred_channel_read_failed`, `preferred_channel_down`, `relay_role_refused`, `relay_send_failed`,
+    `relay_hook_failed`, `relay_lines_not_carried`, `relay_late_refused`, `relay_command_not_carried`,
+    `relay_repeat_dropped`, `relay_reminder_sent`, `ledger_store_failed`, `ledger_not_recording`. None carries
+    a word of a message, a name, an address or a person's id in clear.
 - **`cogno_gateway.groups`: the rooms of a tenant and the door a group message passes.** Three modules,
   imported by their path. A tenant, a room or an author said as a number is the same one as its text.
   - `groups.registry`: `Group`, a room and its policy, whose defaults are a room that answers nobody;

@@ -223,8 +223,8 @@ they are one plain lower-case word.
   the conversation ended first. They are among the messages of the store.
 - **INFO `event=relay_command_not_carried`** and **`event=relay_repeat_dropped`**: something the attendant
   wrote did not go to the contact, because it is a slip of a command or the message they had just sent.
-  **INFO `event=relay_late_refused`**: it was written before they were told whom they are with now, so it was
-  for somebody else.
+  **INFO `event=relay_late_refused`**: it was written before they were told whom they are with now, or while
+  nobody can say that they were, so it may have been for somebody else.
 - **INFO `event=relay_reminder_sent`**, with `state=`: once in the life of a conversation.
 - **WARNING `event=ledger_store_failed`**, with `op=` and `error=<class>`: the store of the send ledger did
   not answer, and the caller got the `UNKNOWN` of that call.
