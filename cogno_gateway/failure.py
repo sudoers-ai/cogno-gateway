@@ -6,28 +6,34 @@ header. The request carries the channel's credential, so the TEXT of such an exc
 value, never part of a message this package raises and never a field it returns. What a failure says
 instead is the exception's CLASS and, when the provider answered, the HTTP STATUS.
 
+An exception also KEEPS the one that was being handled when it was raised (``__context__``), printed or
+not. So the replacement is raised after the ``except`` block has ended, never inside it.
+
 The one definition for every adapter and provisioner:
 
 * :data:`CALL_ERRORS` — what a provider call can raise when it could not be made or was refused;
 * :func:`failure_status` — the ``status=`` of a log line, beside ``error=<class>``;
 * :func:`failure_detail` — ``SendResult.error``;
-* :func:`without_text` — the same failure to RAISE, for a call whose contract is to raise.
+* :func:`without_text` — the same failure to RAISE, for a call whose contract is to raise;
+* :func:`redact_token` — Telegram's own words, with the bot token masked.
 
 A key is not masked out of a text here, with one exception. Masking has to know every form the key can
-take (as written, percent-encoded, escaped by a ``repr``, cut at a line break), and a form nobody
-thought of passes. The exception is Telegram, whose own wording ("chat not found") is worth having and
-whose token has a known alphabet: a caller that passes ``token=`` gets the provider's words with it
-masked.
+take, and a form nobody thought of passes. The exception is Telegram, whose own wording ("chat not
+found") is worth having: a caller that passes ``token=`` gets the provider's words with the token masked,
+by its value and by its place in a Bot API address.
 """
 
 from __future__ import annotations
 
+import html
+import json
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import unquote
 
 import httpx
 
+from cogno_gateway.credential import CredentialError
 from cogno_gateway.net import is_family_walk
 
 #: Everything a provider call raises when it could not be made, or was answered with an error. The
@@ -39,6 +45,12 @@ CALL_ERRORS = (httpx.HTTPError, httpx.InvalidURL, UnicodeEncodeError)
 #: the PATH of every Bot API URL (``/bot<TOKEN>/sendMessage``), so masking the value turns that segment
 #: into ``/bot[token]/`` and leaves the rest of the text readable.
 TOKEN_MASK = "[token]"
+
+#: Where a bot token stands in a Bot API address, whatever it is made of: after ``/bot``, up to the next
+#: ``/``. A space inside it is part of it only when the name of a method follows, or the words after an
+#: address would go too. The ``/`` may itself be percent-encoded.
+_TOKEN_PLACE = re.compile(
+    r"((?:/|%(?:25){0,3}2F)bot)(?:[^/]{1,512}(?=/(?:get|set|send|delete)[a-z])|[^/\s]+)", re.IGNORECASE)
 
 
 def failure_status(exc: BaseException) -> str:
@@ -54,7 +66,8 @@ def failure_detail(exc: BaseException, *, token: str = "") -> str:
     ``<status> <ExceptionClass>`` when the provider answered (``502 HTTPStatusError``), the class alone
     when it did not (``ReadTimeout`` says the request went out and no answer came back, ``ConnectError``
     says it never left). The one text of an exception that is kept is this package's own: the
-    address-family walk names the families it tried (``cogno_gateway.net``).
+    address-family walk names the families it tried (``cogno_gateway.net``), and a credential no request
+    can carry is ``credential_invalid`` (``cogno_gateway.credential``).
 
     With ``token`` (Telegram) the provider's own words take the place of the class: its
     ``description``, or the body when that is not JSON, or the message of a transport error, each with
@@ -66,12 +79,17 @@ def failure_detail(exc: BaseException, *, token: str = "") -> str:
 
 
 def without_text(exc: Exception) -> Exception:
-    """The same failure, to raise in place of ``exc``: ``raise without_text(exc) from None``.
+    """The same failure, to raise in place of ``exc``, once the handler has ended::
+
+        except CALL_ERRORS as exc:
+            failed = without_text(exc)
+        raise failed
 
     Same class, same ``response`` and ``request``, so a caller's ``except httpx.HTTPError`` and its
     ``exc.response.status_code`` read what they read before; the message is :func:`failure_detail`.
-    ``from None`` is part of the use: the original exception, and the lower-level one it came from,
-    would otherwise be printed with a traceback.
+    WHERE it is raised is part of the use. Inside the ``except`` it would keep the original exception, and
+    the lower-level one that came from, as its ``__context__``; ``from None`` only stops them being
+    printed.
 
     A value that could not be encoded becomes an ``httpx.LocalProtocolError`` that names it: that
     exception holds the whole value in its arguments, and the request was never written, which is what
@@ -85,20 +103,31 @@ def without_text(exc: Exception) -> Exception:
 
 
 def redact_token(text: str, token: str) -> str:
-    """``text`` with every occurrence of ``token`` replaced by ``[token]``: as written, and
-    percent-encoded. A Telegram token has one character a URL escapes, the ``:``, and a proxy that
-    echoes the path may write it ``%3A`` or ``%3a``. The match ignores case, so it can only mask
-    more, never less. An empty ``token`` masks nothing; the constructor refuses one."""
-    if not token:
-        return text
-    forms = sorted({token, quote(token, safe="")}, key=len, reverse=True)
-    return re.sub("|".join(re.escape(f) for f in forms), TOKEN_MASK, text, flags=re.IGNORECASE)
+    """``text`` with the bot ``token`` replaced by ``[token]``, by two rules that do not lean on each other.
+
+    By its VALUE, wherever it is: each character as written, percent-encoded (once or more), or escaped the
+    way JSON and HTML do; and as it reads with its own escapes undone. By its PLACE, whatever it looks like: what stands between ``/bot`` and the next
+    ``/``. The match ignores case, so it can only mask more, never less. It never raises, whatever
+    characters the token holds. An empty ``token`` leaves the second rule."""
+    for value in dict.fromkeys((token, unquote(token))) if token else ():
+        text = re.sub("".join(map(_spellings, value)), TOKEN_MASK, text, flags=re.IGNORECASE)
+    return _TOKEN_PLACE.sub(rf"\g<1>{TOKEN_MASK}", text)
+
+
+def _spellings(char: str) -> str:
+    """The pattern of one character of a token, in each way a text that repeats an address may write it.
+    A surrogate that is alone has no UTF-8 form, and is given the one it would have."""
+    encoded = "".join(f"%(?:25){{0,3}}{byte:02X}" for byte in char.encode("utf-8", "surrogatepass"))
+    forms = {char, json.dumps(char)[1:-1], html.escape(char)}
+    blank = [r"\s", r"\+", "&nbsp;"] if char.isspace() else []
+    return f"(?:{'|'.join([*map(re.escape, sorted(forms, key=len, reverse=True)), encoded, *blank])})"
 
 
 def _own_words(exc: BaseException) -> str:
-    """The message of ``exc`` when this package wrote it (the address-family walk), else ``""``."""
+    """The message of ``exc`` when this package wrote it (the address-family walk, a credential refused
+    before there was a request), else ``""``."""
     text = str(exc)
-    return text if is_family_walk(text) else ""
+    return text if isinstance(exc, CredentialError) or is_family_walk(text) else ""
 
 
 def _provider_words(exc: BaseException) -> str:

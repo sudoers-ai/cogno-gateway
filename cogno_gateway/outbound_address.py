@@ -445,8 +445,8 @@ def _guarded_cloud(guard: OutboundGuard, cls: Any, public_only: bool, on_refused
             if state != PUBLIC:
                 _tell(on_refused, "channel_use", state)
                 raise GatewayError(REFUSED_ERROR)
-            auth = {"Authorization": f"Bearer {cfg.token}"}
             try:
+                auth = self._auth()
                 async with net.build_async_client(cfg, transport=guard.public_transport(),
                                                   trust_env=False) as client:
                     meta = await client.get(f"{cfg.base_url.rstrip('/')}/{ref.ref}", headers=auth)
@@ -460,5 +460,6 @@ def _guarded_cloud(guard: OutboundGuard, cls: Any, public_only: bool, on_refused
                     download.raise_for_status()
                     return download.content
             except CALL_ERRORS as exc:
-                raise without_text(exc) from None
+                failed = without_text(exc)
+            raise failed
     return GuardedCloud

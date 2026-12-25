@@ -12,12 +12,23 @@
     class alone (`ReadTimeout`). The address families that were tried are still named there. Telegram's
     `SendResult.error` is unchanged.
   - What `fetch_media`, `EvolutionWhatsAppProvisioner` and `http_info_reader` raise keeps its class, its
-    `response` and its `request`; the message is the class and the status, and there is no chained cause.
-  - A credential or an address the client cannot put in a request is now a failed send
-    (`SendResult(ok=False)`) and a `False` from `send_typing`, where some shapes of it raised.
+    `response` and its `request`; the message is the class and the status, and no other exception is kept
+    behind it (`__cause__` and `__context__` are empty).
+  - An address the client cannot read is now a failed send (`SendResult(ok=False)`) and a `False` from
+    `send_typing`, where some shapes of it raised.
+- **A credential no request can carry is refused before there is a request.** `cogno_gateway.credential` reads
+  it: a header takes printable ASCII with no space at either end, the path of a URL the characters it writes
+  unchanged (and `/test`, for Telegram's test servers). Anything else, an empty one included, is
+  `SendResult(ok=False, error="credential_invalid")`, `False` from `send_typing`, `(False,
+  "credential_invalid")` from the Telegram registrar, and `CredentialError`, an `httpx.LocalProtocolError`,
+  from the calls that raise.
+- **Telegram's own words never bring the bot token back.** The reason `register` and `unregister` return, their
+  log line and `SendResult.error` are given with the token masked by its value, however it is written, and by
+  its place in a Bot API address.
 - **A missing webhook secret is accepted only by the literal `require_secret=False`.** Any other value keeps
   the check closed, an empty text and a `0` included; `None` is still "unset", the secure default of each
-  kind. `WebChannel(require_secret=…)` reads its argument the same way.
+  kind. `WebChannel(require_secret=…)` reads its argument the same way, and `None` there is the same as leaving
+  it out: the widget is open.
 
 ### Added
 - **`cogno_gateway.whatsapp_export`: read an exported WhatsApp conversation.**

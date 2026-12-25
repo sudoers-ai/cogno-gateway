@@ -47,6 +47,16 @@ def test_the_web_widget_reads_an_explicit_value_the_same_way(value):
     assert WebChannel(require_secret=value).verify(headers={}, body=b"") is False
 
 
+def test_unset_is_the_same_wherever_it_is_said():
+    """Left out, passed as ``None`` and through the factory: three ways of not answering the question."""
+    unset = [WebChannel(), WebChannel(require_secret=None), create_channel("web"),
+             create_channel("web", ChannelConfig(require_secret=None))]
+    assert [c.verify(headers={}, body=b"") for c in unset] == [True] * 4
+    held = WebChannel(secret="s3", require_secret=None)
+    assert held.verify(headers={"x-webchat-secret": "s3"}, body=b"") is True
+    assert held.verify(headers={}, body=b"") is False
+
+
 def test_the_web_widget_is_open_unset_and_with_the_literal_false():
     for config in (ChannelConfig(), ChannelConfig(require_secret=False)):
         assert create_channel("web", config).verify(headers={}, body=b"") is True

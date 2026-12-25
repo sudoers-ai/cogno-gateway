@@ -26,6 +26,7 @@ from typing import Mapping, Optional
 import httpx
 
 from cogno_gateway.chunker import split_message
+from cogno_gateway.credential import header_credential
 from cogno_gateway.failure import CALL_ERRORS, failure_detail, failure_status, without_text
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
@@ -233,7 +234,8 @@ class EvolutionChannel:
                 logger.warning("channel=whatsapp event=verify_open reason=no_secret_configured")
 
     def _headers(self) -> dict:
-        return {"apikey": self._cfg.token, "Content-Type": "application/json"}
+        """The headers every call carries. Raises ``CredentialError`` when a header cannot carry the key."""
+        return {"apikey": header_credential(self._cfg.token), "Content-Type": "application/json"}
 
     # ── verify ────────────────────────────────────────────────────────
     def verify(self, *, headers: Mapping[str, str], body: bytes) -> bool:
@@ -536,7 +538,8 @@ class EvolutionChannel:
                     raise GatewayError(f"Evolution returned no base64 for message {ref.ref!r}")
                 return base64.b64decode(b64)
         except CALL_ERRORS as exc:
-            raise without_text(exc) from None
+            failed = without_text(exc)
+        raise failed
 
     # ── group info: own owner candidates + members + the room's subject (one findGroupInfos read) ──
     async def group_info(

@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional
 import httpx
 
 from cogno_gateway.chunker import split_message
+from cogno_gateway.credential import path_credential
 from cogno_gateway.failure import CALL_ERRORS, failure_detail, failure_status, without_text
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
@@ -163,6 +164,10 @@ class TelegramChannel:
             else:
                 logger.warning("channel=telegram event=verify_open reason=no_secret_configured")
 
+    def _url(self, path: str, *, files: bool = False) -> str:
+        """The address of a Bot API method, or with ``files`` of a file. The ONE place the token is written
+        in a URL. Raises ``CredentialError``, and no call is made, when a URL cannot carry it."""
+        return f"{_API}{'/file' if files else ''}/bot{path_credential(self._token)}/{path}"
 
     # ── one HTTP call, with one retry on a transport failure ──────────
     async def _post(self, client: "httpx.AsyncClient", url: str,
@@ -617,7 +622,7 @@ class TelegramChannel:
         from cogno_gateway.telegram_provisioning import reads_all_of
         try:
             async with build_async_client(timeout=timeout) as client:
-                resp = await client.get(f"{_API}/bot{self._token}/getMe")
+                resp = await client.get(self._url("getMe"))
             return reads_all_of(resp.json() if resp.status_code < 500 else {})
         except Exception as exc:  # noqa: BLE001 — unknown, never a failure of the caller
             logger.warning("channel=telegram event=getme_failed error=%s", type(exc).__name__)
@@ -626,17 +631,18 @@ class TelegramChannel:
     async def fetch_media(self, ref: MediaRef) -> bytes:
         try:
             async with build_async_client(self._cfg) as client:
-                r = await client.get(f"{_API}/bot{self._token}/getFile",
+                r = await client.get(self._url("getFile"),
                                       params={"file_id": ref.ref})
                 r.raise_for_status()
                 file_path = r.json().get("result", {}).get("file_path", "")
                 if not file_path:
                     raise GatewayError(f"Telegram getFile returned no file_path for {ref.ref!r}")
-                dl = await client.get(f"{_API}/file/bot{self._token}/{file_path}")
+                dl = await client.get(self._url(file_path, files=True))
                 dl.raise_for_status()
                 return dl.content
         except CALL_ERRORS as exc:
-            raise without_text(exc) from None
+            failed = without_text(exc)
+        raise failed
 
     async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
         """The "typing…" chat action (``sendChatAction``). One POST, NO retry, a short timeout:
@@ -651,7 +657,7 @@ class TelegramChannel:
         try:
             async with build_async_client(self._cfg, timeout=_TYPING_TIMEOUT_SECONDS) as client:
                 resp = await _post_once(
-                    client, f"{_API}/bot{self._token}/sendChatAction",
+                    client, self._url("sendChatAction"),
                     json={"chat_id": recipient, "action": action})
             return resp.status_code < 400
         except CALL_ERRORS as exc:
@@ -751,7 +757,7 @@ class TelegramChannel:
             try:
                 if message.reaction:
                     await self._post(
-                        client, f"{_API}/bot{self._token}/setMessageReaction",
+                        client, self._url("setMessageReaction"),
                         json={"chat_id": recipient,
                               "message_id": int(message.reaction.target_message_id or 0),
                               "reaction": [{"type": "emoji", "emoji": message.reaction.emoji}]})
@@ -788,7 +794,7 @@ class TelegramChannel:
                         body["entities"] = entities
                     if markup and i == len(chunks) - 1:
                         body["reply_markup"] = markup
-                    resp = await self._post(client, f"{_API}/bot{self._token}/sendMessage",
+                    resp = await self._post(client, self._url("sendMessage"),
                                             json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
 
@@ -802,7 +808,7 @@ class TelegramChannel:
                                  show_typing=lambda: self.send_typing(recipient))
                 if message.audio is not None:
                     resp = await self._post(
-                        client, f"{_API}/bot{self._token}/sendVoice",
+                        client, self._url("sendVoice"),
                         data={"chat_id": recipient},
                         files={"voice": (f"voice.{message.audio_format}", message.audio,
                                          "audio/ogg")})
@@ -814,26 +820,26 @@ class TelegramChannel:
                             form["caption"] = m.caption
                         name, mime = _ANIMATION_FILES[animation_kind(m)]
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendAnimation", data=form,
+                            client, self._url("sendAnimation"), data=form,
                             files={"animation": (name, m.data, mime)})
                     elif isinstance(m, AnimationRef):
                         body = {"chat_id": recipient, "animation": m.url}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendAnimation", json=body)
+                            client, self._url("sendAnimation"), json=body)
                     elif image_mime(m.mime):
                         body = {"chat_id": recipient, "photo": m.url or m.ref}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendPhoto", json=body)
+                            client, self._url("sendPhoto"), json=body)
                     else:
                         body = {"chat_id": recipient, "document": m.url or m.ref}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendDocument", json=body)
+                            client, self._url("sendDocument"), json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
             except CALL_ERRORS as exc:
                 # The log line names what happened by CLASS and STATUS only, never by text the
@@ -889,10 +895,10 @@ class TelegramChannel:
         async with build_async_client(self._cfg) as client:
             try:
                 for chunk in split_message(text, max_chars=max_chars):
-                    resp = await self._post(client, f"{_API}/bot{self._token}/sendMessage",
+                    resp = await self._post(client, self._url("sendMessage"),
                                             json={"chat_id": recipient, "text": chunk})
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
-                resp = await self._post(client, f"{_API}/bot{self._token}/sendPoll", json={
+                resp = await self._post(client, self._url("sendPoll"), json={
                     "chat_id": recipient,
                     "question": poll.question,
                     "options": list(poll.options),

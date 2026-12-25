@@ -39,7 +39,10 @@ veja `cogno/core/logging.py` no host como referência.
   a line of this package: `cogno_gateway.failure` is the one definition of what a failure says.
   `SendResult.error` follows it: `<status> <class>` or the class alone, and the address families tried when
   none connected. Telegram's own wording ("chat not found") goes to the host there too, with the bot token
-  masked as `[token]`, as written and percent-encoded.
+  masked as `[token]`, by its value and by its place in the address.
+- **`error=CredentialError` is a credential no request can carry**, refused before there is a request
+  (`cogno_gateway.credential`): `SendResult.error` is `credential_invalid`, and nothing was sent. It is
+  never the client that finds out, so the client's own loggers have no failed request to describe.
 - **O `event=group_participants_failed` do Evolution traz SÓ `error=<classe>`.** É a única
   linha de `EvolutionChannel.group_participants` (a leitura que um host faz ao lado do registo
   de uma sala para aprender o LID próprio do bot, nunca num turno). Dispara em qualquer falha das
@@ -133,7 +136,8 @@ veja `cogno/core/logging.py` no host como referência.
   context is not there: `tenant_sha=` is the digest the host's `fingerprint` makes, or `-`, and never the
   id. The Bot API URL, the text of an exception and Telegram's own description never go in these two. A
   registration Telegram refuses leaves the registrar's own WARNING as well, `telegram_setwebhook_failed`,
-  with `key=` and, in `desc=`, that description.
+  with `key=` and, in `desc=`, that description. Whoever answers may repeat the address it was asked at, so
+  the bot token is masked in it, and in the `desc=` of `telegram_deletewebhook_failed`.
 - **WARNING on `event=outbound_address_refused`, with `surface=` and `reason=` only.** A destination
   somebody typed was not public. `surface=` is the door (`channel_use`, `channel_media`, or the name a host
   gives its own), `reason=` is `internal`, `unresolved` or `invalid`. `internal` is also what a check that
