@@ -39,10 +39,18 @@ touched for a while, after the attendant was reminded once (:meth:`HumanRelay.ex
 
 **An ending has one edge.** A message is sent only while its conversation is open, and marking the activity
 is the step that says so (:meth:`HandoffStore.touch`), just before the send. A sweep that found the
-conversation silent ends it only if nobody wrote since (:meth:`HandoffStore.finish`, ``quiet_since``). What
-is left is one window: a message ALREADY marked when the conversation ended, whose send was beginning or on
-its way, may arrive after the goodbye. It lasts one send, and goes to the person it was written to and to
-nobody else.
+conversation silent ends it only if nobody wrote since (:meth:`HandoffStore.finish`, ``quiet_since``).
+
+**What stays open.** Each of these is counted by ``tests/unit/relay_storm.py``, and none of them gives a text to
+somebody it was not written for:
+
+* a message ALREADY marked when the conversation ended, whose send was beginning or on its way, may arrive after
+  the goodbye. It lasts one send, and it goes to the person it was written to;
+* what a contact wrote in line and was not carried when the conversation ended is not sent after it. The contact
+  heard the goodbye, the lines are in :meth:`HandoffStore.messages`, and the log says how many;
+* a message whose answer was lost is not sent again, and nobody knows whether it arrived;
+* a process that dies takes with it what it had in hand: the lines it was carrying, which stay in the store, and
+  a goodbye it had not said. The row is right, so the next message goes where it should.
 
 **Nothing is said twice, and nothing that failed is said to have gone.** The announcement of an ending
 belongs to whoever ended it (:meth:`HandoffStore.finish` answers ``True`` once), a reminder is marked before
