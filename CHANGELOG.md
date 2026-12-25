@@ -31,6 +31,32 @@
   it out: the widget is open.
 
 ### Added
+- **`cogno_gateway.ingress`: everything between a webhook's door and the turn it starts.** Imported by its
+  path (`from cogno_gateway.ingress.factory import build_channel`); every module is safe by default, and what
+  relaxes a check is an option with a name.
+  - `ids`: the key of a conversation, `tenant:channel:sender`, and of a member of a room. A part that could
+    make one person's key equal to another's (a blank one, a separator, a web visitor who calls itself
+    `g:<room>:<somebody>`, a WhatsApp id that is not clearly one contact) is refused with `AmbiguousId`. One
+    number with its country code has one key, whatever its punctuation and whatever device sent it. A number
+    and the opaque id that hides it are two ids and two keys, and so are a Brazilian number with and without
+    the ninth digit.
+  - `webhook_keys`, `registry`, `stored`: random keys, compared in constant time, that belong to one tenant.
+    A blank key opens nothing, and a key that two channels claim opens for neither, whatever the order they
+    were read in. Two spellings of one provider that differ by case are one channel.
+  - `factory`: from a stored row to a live channel. With no secret the channel rejects every delivery; an
+    address typed into a row is called only through the guard the host passes; the error for credentials that
+    cannot be read holds nothing of them, in its text or in the package's frames of its traceback; one bad row
+    never stops the others. `sync_channel` puts a saved, disabled or re-keyed channel into effect at once.
+  - `deliveries`: an accepted delivery is logged and counted before its background task exists. A message id is
+    logged as a digest.
+  - `window`: messages sent in a burst become one turn, bounded in time and, if the host says so, in number.
+    `typing_keepalive` keeps the "typing…" indicator on for the length of the turn.
+  - `directory`, `votes`, `capabilities`: who a sender is, which options a vote names, and what each channel
+    can do. An option counts once per voter.
+  - New log events: `inbound_accepted`, `inbound_window_slow_close`, `inbound_window_aborted`,
+    `channel_provider_ambiguous`, `channel_secret_missing`, `group_bot_handle_missing`,
+    `channel_build_failed`, `channel_unknown_provider`, `channel_row_skipped`,
+    `webhook_key_claimed_twice`. None carries a webhook key, a secret, an address or a person's id in clear.
 - **`cogno_gateway.whatsapp_export`: read an exported WhatsApp conversation.**
   `read_export(data, tz, date_order="")` takes the bytes of the `.txt`, or of the `.zip` that holds
   it, and returns an `Export`: each message a person wrote (`ExportLine`: its place, the name the

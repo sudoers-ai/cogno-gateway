@@ -309,6 +309,46 @@ Ports, variables and tunnel names are yours: none is assumed. A start-up script 
 curl -s localhost:4040/api/tunnels | python -m cogno_gateway.public_url --pick 8080
 ```
 
+## From the webhook to the turn
+
+`cogno_gateway.ingress` is what a host with many tenants needs around the channels: a random key per webhook,
+the registry that key opens, and the key of each conversation.
+
+```python
+import asyncio
+import json
+
+from cogno_gateway.ingress.factory import build_channel, build_registry
+from cogno_gateway.ingress.ids import session_id_for
+from cogno_gateway.ingress.stored import InMemoryChannelConfigStore, StoredChannelConfig
+from cogno_gateway.ingress.webhook_keys import webhook_key_for_save
+
+
+async def main():
+    store = InMemoryChannelConfigStore()                 # your table, behind the same five methods
+    key = await webhook_key_for_save(store, "acme", "web", existing=None)
+    await store.upsert(StoredChannelConfig("acme", "web", json.dumps({"secret": "a-long-secret"}), key))
+    registry = await build_registry(store, build=build_channel)
+
+    # inside your route, POST /webhook/{key}:
+    entry = registry.get(key)                            # None: answer 404
+    body = b'{"session_id": "visitor-1", "message": "hello"}'
+    if entry.channel.verify(headers={"X-Webchat-Secret": "a-long-secret"}, body=body):
+        message = entry.channel.parse_inbound(json.loads(body))
+        print(session_id_for(entry.tenant_id, message.channel, message.sender), message.text)
+
+
+asyncio.run(main())                                      # acme:web:visitor-1 hello
+```
+
+The key is the door and the secret is the lock: a channel stored without a secret is built and rejects every
+delivery, until you name its provider in `allow_unverified`. A row whose `base_url` somebody typed, as every
+Evolution row has, is built only with a `guarded_class` (see *An address somebody else typed*).
+
+Import each part by its module: `window` joins a burst of messages into one turn, `deliveries` logs an accepted
+delivery before its background task exists, `directory` finds the contact behind a sender. What a host passes to
+each is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#8-many-tenants-one-webhook-route).
+
 ## Install
 
 ```bash

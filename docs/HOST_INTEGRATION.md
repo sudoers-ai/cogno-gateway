@@ -28,6 +28,8 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Where the channels are kept, and the schedule of that pass | **host** |
 | Is an address somebody typed a public one, at the save and at every call (`outbound_address`) | **gateway** |
 | Who is held to that rule, and the mark on the stored row | **host** |
+| The key in a webhook's path, the live channel it opens, the key of a conversation, the wait that joins a burst (`ingress`) | **gateway** |
+| Where the channels and the contacts are kept, the numbers of that wait, the record of a message whose sender is ambiguous | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -583,7 +585,8 @@ the POST signature is `cloud.verify(headers=, body=)` (HMAC-SHA256).
 
 `ChannelConfig` is host-injected per tenant (resolve creds from your DB/secrets
 store and build the channel per request, or cache per tenant). The gateway never
-reads a database, an env var, or a secret on its own.
+reads a database, an env var, or a secret on its own. For many tenants behind one webhook
+route, see section 8.
 
 ---
 
@@ -670,3 +673,79 @@ dot included; one with a space around it, or a name in brackets, is `invalid`. W
 NAT64 and split DNS: an address in `64:ff9b::/96` is judged as the IPv4 one it carries. One in the
 local-use prefix `64:ff9b:1::/48` is refused, because where its IPv4 bits are is known only to whoever
 runs it; a network that needs it gives its own `is_public`.
+
+---
+
+## 8. Many tenants, one webhook route
+
+`cogno_gateway.ingress` holds the parts between your route and your turn. Bind your choices once and hand the
+result to both functions that build channels:
+
+```python
+from functools import partial
+from cogno_gateway.ingress.factory import build_channel, build_registry, sync_channel
+
+
+def held_to_the_rule(cls, *, public_only, tenant_id):        # `guard` is the OutboundGuard of section 7
+    return guard.guarded_channel_class(cls, public_only=public_only)
+
+
+build = partial(
+    build_channel,
+    digest=my_digest,                        # (text) -> short digest, for every log line
+    guarded_class=held_to_the_rule,          # without it, a row with a typed address is not built
+    allow_unverified=("web",),               # only if the widget is behind your own login
+)
+registry = await build_registry(store, build=build, digest=my_digest)          # when the process starts
+await sync_channel(registry, store, tenant_id, provider, build=build)          # after every save
+```
+
+- **The path's key finds the channel, and `verify()` authenticates the delivery.** Ask `registry.get(key)`
+  first, and answer an unknown key like any other 404. Never log the path.
+- **What a passed check proves.** The Cloud API signs the body. Telegram, Evolution and the web widget send a
+  shared secret, which proves the caller and not the body. In every case who wrote the message is a field of
+  the body.
+- **The key of a conversation is stored data, and it is one key per id, not per person.**
+  `session_id_for(tenant_id, channel, sender)` gives the same text for one WhatsApp number with its country
+  code, whatever its punctuation and whatever device it was sent from (with `00` or `(0)` in it, it is another
+  text and another key). It does not join two ids of one person:
+  the opaque id that hides a number (`<id>@lid`, or the Cloud API's `US.<id>`) is not the number, and a
+  Brazilian number with the ninth digit is not the one without it. If you know that two ids are one person,
+  choose one before you call.
+- **Handle `AmbiguousId` wherever you compose a key, the presence events included, and RECORD the message.** It
+  is raised for a sender that could be read as somebody else's conversation, or that is not clearly one contact.
+  Run no turn for that delivery, and answer the provider as usual so that it does not send it again. From then
+  on you hold the only copy, and with no record the message vanishes: nobody is told that somebody wrote.
+
+  ```python
+  try:
+      session_id = session_id_for(entry.tenant_id, message.channel, message.sender)
+  except AmbiguousId as refused:
+      await failures.record(                     # your InboundFailureSink (cogno_gateway.ingress.deliveries)
+          tenant_id=entry.tenant_id, channel=message.channel, sender=message.sender,
+          message_id=message.message_id, error=type(refused).__name__, fallback_accepted_by_channel=False)
+      return
+  ```
+
+  Record the sender as it came, because it has no canonical form, and compare or erase it by that same text. The
+  record has no field for what the person wrote: if somebody is to answer it, keep the message where you keep the
+  others. A presence event holds no message, so there you only return.
+- **A key that two channels claim opens for neither**, until one of them has another key. Make the stored key
+  unique, and watch for `event=webhook_key_claimed_twice`.
+- **Write a provider's name in lower case, one row per name.** The registry reads `whatsapp_evo` and
+  `WhatsApp_Evo` of one tenant as one channel. If your table holds both with the same key, the last one read
+  answers and no line in the log says so.
+- **Schedule with `schedule_deliveries(gateway, result, background.add_task, digest=my_digest)`.** It writes
+  `event=inbound_accepted` before the 202, with the message id as a digest because it may hold the contact's
+  number, and with `inflight` it counts the delivery before the task exists, so a shutdown can wait for it.
+- **`InboundWindow` has no default numbers.** `wait_s` is the quiet that ends a burst, `max_s` the limit while
+  somebody is typing, `absolute_max_s` the limit for everything, and `max_messages` the most one turn joins:
+  the next message opens another window.
+- **`match_unstamped`** on `DirectoryChannelIdentityStore` lets a contact with no channel recorded match on
+  any of them. A web visitor chooses its own id, so leave it off if your contacts hold phone numbers.
+- **`canonical_vote(options, selected, search_name=...)`** reads a poll vote by the exact option. Pass your own
+  search to accept another spelling: only an answer whose `outcome` is `"sure"` counts, so let it be sure only
+  when one option matches. Each option counts once per voter. Whether this person may vote, and whether the
+  poll is still open, are yours to check before you store it.
+- **The registry lives in one process.** With several workers, tell the others after a save, or a replaced key
+  keeps working in them until they restart.
