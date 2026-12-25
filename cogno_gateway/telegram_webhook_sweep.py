@@ -47,6 +47,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Protocol
 
+from cogno_gateway.failure import CALL_ERRORS, without_text
 from cogno_gateway.net import build_async_client
 from cogno_gateway.public_url import probe_url
 from cogno_gateway.telegram_provisioning import TelegramWebhookRegistrar, telegram_webhook_url
@@ -248,11 +249,14 @@ def http_info_reader(*, api_base: str = "", timeout: float = 15.0, client: Any =
 
     async def _read(token: str) -> "tuple[int, str]":
         url = f"{base}/bot{token}/getWebhookInfo"
-        if client is not None:
-            resp = await client.get(url)
-        else:
-            async with build_async_client(timeout=timeout) as own:
-                resp = await own.get(url)
+        try:
+            if client is not None:
+                resp = await client.get(url)
+            else:
+                async with build_async_client(timeout=timeout) as own:
+                    resp = await own.get(url)
+        except CALL_ERRORS as exc:
+            raise without_text(exc) from None        # the URL carries the token
         if resp.status_code != 200:
             return resp.status_code, ""
         data = resp.json() if resp.content else {}

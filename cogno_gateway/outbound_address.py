@@ -59,6 +59,7 @@ import httpx
 from cogno_gateway import net
 from cogno_gateway.cloud import WhatsAppCloudChannel
 from cogno_gateway.evolution import EvolutionChannel
+from cogno_gateway.failure import CALL_ERRORS, without_text
 from cogno_gateway.ports import GatewayError
 from cogno_gateway.types import ChannelConfig, MediaRef, OutboundMessage, SendResult
 
@@ -445,16 +446,19 @@ def _guarded_cloud(guard: OutboundGuard, cls: Any, public_only: bool, on_refused
                 _tell(on_refused, "channel_use", state)
                 raise GatewayError(REFUSED_ERROR)
             auth = {"Authorization": f"Bearer {cfg.token}"}
-            async with net.build_async_client(cfg, transport=guard.public_transport(),
-                                              trust_env=False) as client:
-                meta = await client.get(f"{cfg.base_url.rstrip('/')}/{ref.ref}", headers=auth)
-                meta.raise_for_status()
-                url = meta.json().get("url", "")
-                where = await guard.url_destination(url)
-                if where != PUBLIC:
-                    _tell(on_refused, "channel_media", where)
-                    raise GatewayError(REFUSED_ERROR)
-                download = await client.get(url, headers=auth)
-                download.raise_for_status()
-                return download.content
+            try:
+                async with net.build_async_client(cfg, transport=guard.public_transport(),
+                                                  trust_env=False) as client:
+                    meta = await client.get(f"{cfg.base_url.rstrip('/')}/{ref.ref}", headers=auth)
+                    meta.raise_for_status()
+                    url = meta.json().get("url", "")
+                    where = await guard.url_destination(url)
+                    if where != PUBLIC:
+                        _tell(on_refused, "channel_media", where)
+                        raise GatewayError(REFUSED_ERROR)
+                    download = await client.get(url, headers=auth)
+                    download.raise_for_status()
+                    return download.content
+            except CALL_ERRORS as exc:
+                raise without_text(exc) from None
     return GuardedCloud

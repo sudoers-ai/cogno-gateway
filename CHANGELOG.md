@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Security
+- **A failed provider call never reports the credential it was made with.** An exception of the HTTP client
+  may quote its request, so its text no longer reaches a log line, a returned field or a raised message:
+  what a failure says is the exception's class and, when the provider answered, the HTTP status. One
+  definition, `cogno_gateway.failure`, for every adapter and provisioner.
+  - `event=send_failed` on Evolution and WhatsApp Cloud reads `sent=<n> error=<class> status=<code|none>`, as
+    Telegram's already did, and their `SendResult.error` is `<status> <class>` (`502 HTTPStatusError`) or the
+    class alone (`ReadTimeout`). The address families that were tried are still named there. Telegram's
+    `SendResult.error` is unchanged.
+  - What `fetch_media`, `EvolutionWhatsAppProvisioner` and `http_info_reader` raise keeps its class, its
+    `response` and its `request`; the message is the class and the status, and there is no chained cause.
+  - A credential or an address the client cannot put in a request is now a failed send
+    (`SendResult(ok=False)`) and a `False` from `send_typing`, where some shapes of it raised.
+
 ### Added
 - **`cogno_gateway.whatsapp_export`: read an exported WhatsApp conversation.**
   `read_export(data, tz, date_order="")` takes the bytes of the `.txt`, or of the `.zip` that holds

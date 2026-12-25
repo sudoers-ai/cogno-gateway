@@ -373,6 +373,10 @@ await channel.send(msg.sender, OutboundMessage(text="Escolha um serviço:",
 `send` chunks long text (`split_message`, default 600 chars / 6 chunks — override
 via `ChannelConfig.max_chars`) and returns a `SendResult(ok, message_ids, error)`.
 A transport failure is returned (`ok=False`), not raised, so the host decides.
+`error` is the status and the exception's class (`502 HTTPStatusError`, `ReadTimeout`), never the
+exception's text, which may quote the request and its credential. On Telegram it is the provider's own
+wording, with the bot token masked. `fetch_media` RAISES instead: httpx's own classes, with
+`exc.response.status_code` where there was an answer and the same short message.
 
 **Pacing a long PRIVATE reply's chunks (`ChunkPacing`, 0.1.27).** By default a reply's chunks all
 leave at once. A host can ask for a short human pause BETWEEN chunks, with the "typing…" indicator

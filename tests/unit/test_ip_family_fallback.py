@@ -254,7 +254,7 @@ async def test_the_operator_can_pick_the_family_and_the_other_is_never_tried(fak
 async def test_when_no_family_answers_the_error_names_the_families(fake_network, no_backoff):
     """An error that does not say which family failed makes the next person guess.
 
-    The message travels through ``_error_detail`` — the channel this repo already has for the
+    The message travels through ``failure_detail`` — the channel this repo already has for the
     reason a send failed — rather than through a second one invented here, and it survives httpx
     re-raising httpcore's exception as its own because it is in the MESSAGE and not in the class."""
     network = fake_network(tls_dead=[V6], tcp_dead=[V4])
