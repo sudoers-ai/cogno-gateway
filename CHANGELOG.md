@@ -31,6 +31,30 @@
   it out: the widget is open.
 
 ### Added
+- **`cogno_gateway.groups`: the rooms of a tenant and the door a group message passes.** Three modules,
+  imported by their path. A tenant, a room or an author said as a number is the same one as its text.
+  - `groups.registry`: `Group`, a room and its policy, whose defaults are a room that answers nobody;
+    `GroupStore` and `InMemoryGroupStore`, whose `upsert` keeps the `provider` a room was registered with and
+    raises `ValueError` when another is given; `record_membership` and `record_room_from_message`, by which a room
+    registers itself, closed; `read_bot_privacy` and `read_bot_lid`, asked once beside the registration, with an
+    end to the wait and an answer that is never guessed; `wa_same_number`, tolerant of the Brazilian ninth digit.
+    The title somebody gave the room is not kept as its name unless `name_from_title` says how.
+  - `groups.members`: `import_members` links a room's participants who are already contacts and reports the
+    others masked. It writes only with `apply`, and creates a contact only with `register`, a `GuestBirth` rule,
+    a persona in the room, a `register_limit` (or `unlimited_registrations`) and the bot recognised among the
+    participants (`ImportReport.bot_seen`, or `register_without_seeing_the_bot`). It does not create again, or
+    replace, a contact kept under any spelling of the same id, blocked or not, unless `register_over_a_contact`
+    says so. `known_room_members`, `only_those_there_now` and `record_group_name_from_subject` complete it.
+  - `groups.door`: `GroupDoor` reads the open rooms through the store, for `cache_s` seconds (zero unless given),
+    and what it read while the rooms were being written is never held; `room_spend_allows` compares a room's
+    daily cap with what its sessions spent, and whatever cannot be read counts as the cap reached;
+    `author_marks_allow`; `triggered`, which is `False` for a message another bot wrote; `is_admin_class`, which
+    reads a catalogue entry that is an object or a mapping; `GroupTurn`, in which a turn that does not say a
+    member called it has the room's writes off, and `spend_share`, the part of the cap such a turn stops at.
+  - New log events: `group_membership_failed`, `group_room_register_failed`, `group_member_link_failed`,
+    `group_member_create_failed`, `group_members_imported`, `known_room_members_read_failed`,
+    `imported_members_left_out`, `group_door_store_failed`, `group_door_flag_failed`,
+    `group_budget_unreadable`. None carries a room, a person, a tenant or an amount.
 - **`cogno_gateway.rooms`: a room's short memory, and what a bot may do in it.** Imported by its path
   (`from cogno_gateway.rooms.buffer import RoomLine`); no limit and no retention has a default.
   - `keys` builds every key of a room and answers what a purge may delete. The tenant and the room are required

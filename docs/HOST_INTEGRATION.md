@@ -32,6 +32,9 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Where the channels and the contacts are kept, the numbers of that wait, the record of a message whose sender is ambiguous | **host** |
 | The lines, the bot's own message ids, the pause and the longer history of a group room, and what a purge of them reaches (`rooms`) | **gateway** |
 | Every limit and retention of a room, the table of the longer history, the words of a pause, what happens to a message deleted in the chat | **host** |
+| Which rooms a tenant has, which are open, who may call the bot in one, and the room's daily cap (`groups`) | **gateway** (the rules, a store contract and an in-memory double) |
+| Who an author IS (registered, enabled, identified), the plan, the tenant's own settings, and what a silence is logged as | **host** |
+| The table of rooms, the ledger of what each session cost, and the lock a room's turns run under | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -822,3 +825,49 @@ sweep = history_expiry_sweeper(my_history_store, retention_days=30, loaded_reten
 
 `tests/integration/test_rooms_redis.py` runs the Redis buffer against a real server when
 `COGNO_GATEWAY_TEST_REDIS_URL` names one for tests, and is skipped without it.
+
+---
+
+## 10. Group rooms: from the webhook to a turn
+
+`cogno_gateway.groups` decides; the host keeps the rows and runs the turn. In this order, and a «no» at any
+step is silence in the room:
+
+1. **A `MEMBERSHIP` message** (Telegram): `record_membership(store, tenant, msg, flag=...)`. Beside it,
+   `read_bot_privacy` for a Telegram bot. It never becomes a turn.
+2. **A room nobody registered** (WhatsApp): when `door.known_fresh(tenant, room)` is `False`, and not `None`,
+   `record_room_from_message(...)`, then `read_bot_lid_and_subject(channel, room, same=...)` and
+   `store.record_bot_lid(...)`. The room is closed and this message goes no further.
+3. **The door**: `await door.room(tenant, room)` is the row of an OPEN room, or `None`. Build ONE `GroupDoor` per
+   process. Call `invalidate_doors(tenant)` after every write to the rooms; `cache_s` is how long a room closed in
+   another process may still answer.
+4. **The author**: the host finds the contact. Unknown, disabled or unnamed: stop. Then
+   `author_marks_allow(contact, room.persona_id)`, which reads the attribute `contact.allowed_personas`.
+5. **The call**: `triggered(room, msg)`, which is `False` for a message another bot wrote. On WhatsApp, when
+   `reply_may_call(room, msg)`, first look the quoted id up among the bot's own messages
+   (`best_effort_replied_to_bot`, section 9) and set `reply_to_bot`.
+6. **The turn**: `GroupTurn(..., mode=..., called_mode=...)`, handed on as the object. `called_mode` is your word for
+   «a member asked». A turn with any other `mode`, or none, carries its room with `write_enabled` off: hold your
+   tools to `turn.group.write_enabled`.
+7. **The money**, holding `room_lock_key(turn)` until the turn's cost is written:
+   `room_spend_allows(reader, room, session_prefix=..., share=spend_share(turn, spontaneous_share=...))`.
+
+**A room registered by hand** says its channel: `store.upsert(Group(tenant, room, name, provider="whatsapp"))`,
+since `provider` is `"telegram"` when nobody says it. To rename a room, `upsert` the row `list_groups` gave with the
+new name. A room keeps the `provider` it was registered with, and `upsert` with another one raises `ValueError`; your
+own store must do the same.
+
+**The import** (`import_members`) writes nothing without `apply=True`. A participant is a contact when your `resolve`
+finds one. Before it creates anybody it also compares your `person_key` of every contact kept, so that a person
+kept under another spelling of their id is not created again: they are counted in `not_registered`.
+
+| Option | What it is for | Why it is off |
+| --- | --- | --- |
+| `room_spend_allows(non_positive_cap_is_unlimited=True)` | operators write `0` for «no limit» | a number that went wrong leaves the room with no limit |
+| `author_marks_allow(unmarked_reaches_any=True)` | a contact with no marks has no restriction | whoever was forgotten may call every persona |
+| `author_marks_allow(room_without_persona_is_open=True)` | the tenant's base persona answers, and a later check settles it | without that check anybody is let through |
+| `import_members(unlimited_registrations=True)` | there is no ceiling of contacts | a room of thousands is thousands of contacts |
+| `import_members(register_without_seeing_the_bot=True)` | the connected number cannot be read (`ImportReport.bot_seen` is `False`) | one of the contacts created may be the bot |
+| `import_members(register_over_a_contact=True)` | a contact under that id is meant to be written again | what was kept there, role included, is lost |
+| `record_membership(name_from_title=...)` | the room is named after its title at once | whoever adds the bot writes a name that reaches your prompts |
+| `InMemoryGroupStore(keep_history_at_birth=True)` | a room keeps its history from the first day | nobody in the room, nor its operator, decided it yet |

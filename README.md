@@ -387,6 +387,60 @@ of a room for as many days as you say. **A message somebody deletes in the chat 
 the deletion. That, how long a redelivery is recognised, and what your own table needs are in
 [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#9-what-a-room-remembers).
 
+## The rooms of a tenant, and the door of each one
+
+The adapters say which room a message came from and who wrote it. `cogno_gateway.groups` holds what decides,
+before a turn runs, whether that message may reach one: which rooms a tenant has, which are open, who may call
+the bot there and how much the room may spend in a day. Three modules, imported by their path:
+
+- `groups.registry`: `Group` (a room and its policy), `GroupStore` and its in-memory double, and the ways a room
+  registers itself, always **closed**: `record_membership`, `record_room_from_message`.
+- `groups.members`: who is known to be in a room, `import_members` (links the participants who are already
+  contacts, reports the others masked, and creates one only when the call asks for it in full) and the name a
+  room takes from its provider.
+- `groups.door`: `GroupDoor` (is this room open), `author_marks_allow` and `triggered` (may this author call, did
+  this message), `room_spend_allows` (the room's daily cap) and `GroupTurn`, the mark a turn of a room carries.
+
+```python
+import asyncio
+from types import SimpleNamespace
+
+from cogno_gateway import InboundMessage
+from cogno_gateway.groups.door import GroupDoor, author_marks_allow, room_spend_allows, triggered
+from cogno_gateway.groups.registry import InMemoryGroupStore, invalidate_doors, record_room_from_message
+
+
+async def spent_today(*, tenant_id, session_prefix):
+    return 1.50                                             # your ledger: what this room's sessions cost
+
+
+async def main():
+    store = InMemoryGroupStore()
+    door = GroupDoor(store, flag=True)
+    author = SimpleNamespace(allowed_personas=("GUIDE",))   # your contact
+    msg = InboundMessage(channel="whatsapp", sender="room-1", conversation_id="room-1", author="reader-1",
+                         text="@bot hello", mentions_bot=True)
+
+    print(await record_room_from_message(store, "acme", msg, flag=True))        # registered, and closed
+    print(await door.room("acme", "room-1"))                                    # None
+
+    await store.update_policy("acme", "room-1", {"enabled": True, "persona_id": "GUIDE",
+                                                 "daily_budget_brl": 5.0, "daily_budget_set": True})
+    invalidate_doors("acme")
+    room = await door.room("acme", "room-1")
+    print(author_marks_allow(author, room.persona_id) and triggered(room, msg)
+          and await room_spend_allows(spent_today, room, session_prefix="acme:room-1:"))        # True
+
+
+asyncio.run(main())
+```
+
+Whatever is not known answers no: a store that raises shuts the door, an author nobody marked calls no persona,
+a ledger that cannot answer counts as the cap reached, a cap of zero is a cap that was reached. An application
+that means something else by an unmarked author or by a cap of zero says so with a named option. Each option,
+and the order of the steps from the webhook to the turn, is in
+[`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#10-group-rooms-from-the-webhook-to-a-turn).
+
 ## Install
 
 ```bash
