@@ -182,10 +182,15 @@ def register_row(registry: ChannelRegistry, cfg: StoredChannelConfig, *, build: 
                  wrap: "Optional[Wrap]" = None) -> bool:
     """Build one stored row and open its door, or leave it out. Whether it is live.
 
+    The row claims its key first, built or not: a key that two rows hold opens for neither
+    (:class:`~cogno_gateway.ingress.registry.ChannelRegistry`).
+
     ``build`` is :func:`build_channel` with the host's options on it (``functools.partial``). ``wrap`` puts the
     host's own layer around the adapter, one that records every send for example; a row whose layer fails is
     left out, because without it the channel would do what the layer is there to stop."""
     try:
+        if not is_blank(cfg.webhook_key):
+            registry.claim(cfg.webhook_key, cfg.tenant_id, cfg.provider)
         channel = build(cfg)
         if channel is None or is_blank(cfg.webhook_key):
             return False
@@ -211,31 +216,27 @@ async def build_registry(store: ChannelConfigStore, *, build: Build, wrap: "Opti
     return registry
 
 
-def _drop_family(registry: ChannelRegistry, tenant_id: str, family: str) -> None:
-    for entry in registry.all_for_tenant(tenant_id):
-        if channel_family(entry.provider) == family:
-            registry.unregister(entry.key)
-
-
 async def sync_channel(registry: ChannelRegistry, store: ChannelConfigStore, tenant_id: str, provider: str,
                        *, build: Build, wrap: "Optional[Wrap]" = None) -> bool:
     """Make this process agree with the stored rows of ``(tenant_id, family of provider)``. Whether any of
     them is live afterwards.
 
     The doors close first, before anything is read, so a key that was replaced or disabled stops at once even
-    if the store does not answer. Then every enabled row of the family opens: during a migration a tenant has
+    if the store does not answer. The keys stay claimed until the rows have been read: none of them opens for
+    another tenant in between. Then every enabled row of the family opens: during a migration a tenant has
     two. Its other channels are not touched, and neither is any row that is not this tenant's.
 
     Only this process's registry changes. Another worker learns of it when it syncs or starts."""
     family = channel_family(provider)
-    _drop_family(registry, tenant_id, family)
+    registry.close(tenant_id, family)
     async with registry.syncing:
-        _drop_family(registry, tenant_id, family)
-        live = False
-        for row in await store.list_channels(tenant_id):
+        registry.close(tenant_id, family)
+        rows = await store.list_channels(tenant_id)
+        registry.withdraw(tenant_id, family)
+        for row in rows:
             if row.enabled and row.tenant_id == tenant_id and channel_family(row.provider) == family:
-                live = register_row(registry, row, build=build, wrap=wrap) or live
-        return live
+                register_row(registry, row, build=build, wrap=wrap)
+        return any(channel_family(live.provider) == family for live in registry.all_for_tenant(tenant_id))
 
 
 class ChannelChangeRef:

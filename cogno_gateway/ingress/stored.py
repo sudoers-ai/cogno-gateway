@@ -58,12 +58,10 @@ class ChannelConfigStore(Protocol):
 class InMemoryChannelConfigStore:
     """Rows of this process only, for development and tests.
 
-    Writing a key that is another row's raises :class:`WebhookKeyCollision`, as a unique index would.
-    ``allow_shared_keys=True`` keeps both, and the key then routes to whichever was written first."""
+    Writing a key that is another row's raises :class:`WebhookKeyCollision`, as a unique index would."""
 
-    def __init__(self, *, allow_shared_keys: bool = False) -> None:
+    def __init__(self) -> None:
         self._rows: "dict[tuple[str, str], StoredChannelConfig]" = {}
-        self._allow_shared_keys = allow_shared_keys is True
 
     def _holding(self, webhook_key: str) -> "list[StoredChannelConfig]":
         """Every row is compared, so the time does not say how far down a match was."""
@@ -74,8 +72,7 @@ class InMemoryChannelConfigStore:
 
     async def upsert(self, config: StoredChannelConfig) -> None:
         place = (config.tenant_id, config.provider)
-        if not self._allow_shared_keys and any(
-                (row.tenant_id, row.provider) != place for row in self._holding(config.webhook_key)):
+        if any((row.tenant_id, row.provider) != place for row in self._holding(config.webhook_key)):
             raise WebhookKeyCollision("this webhook key belongs to another channel")
         self._rows[place] = config
 

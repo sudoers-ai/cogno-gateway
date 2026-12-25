@@ -10,7 +10,7 @@ PACKAGE = Path(cogno_gateway.ingress.__file__).parent
 CATALOGUE = (Path(__file__).parents[2] / "LOGGING.md").read_text(encoding="utf-8")
 #: The only fields a line of this package may have.
 FIELDS = {"event", "session_sha", "buffered", "tenant_sha", "family", "candidates", "provider", "error",
-          "batched"}
+          "batched", "key_sha", "claims"}
 
 
 def _formats():
@@ -24,7 +24,7 @@ def _formats():
 
 def test_every_event_is_in_the_catalogue():
     events = {re.match(r"event=(\w+)", text).group(1) for _, text in _formats()}
-    assert len(events) == 9
+    assert len(events) == 10
     assert {e for e in events if f"`event={e}`" not in CATALOGUE} == set()
 
 

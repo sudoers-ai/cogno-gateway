@@ -1,6 +1,7 @@
 """One key, one company: what a delivery's key opens, and what it never does."""
 
 import hmac
+import itertools
 import logging
 from types import SimpleNamespace as Adapter
 
@@ -53,23 +54,88 @@ def test_a_door_needs_a_key_and_a_tenant(blank):
     assert registry.keys() == [] and registry.unregister(blank) is False
 
 
-def test_a_key_is_never_taken_from_another_tenant():
+def claimed(registry, *channels, key="door"):
+    """Register each ``(tenant, provider)`` under one key, and return how many were refused."""
+    refused = 0
+    for tenant, provider in channels:
+        try:
+            registry.register(key, tenant, Adapter(name=provider), provider)
+        except WebhookKeyCollision as said:
+            assert key not in str(said) and tenant not in str(said)
+            refused += 1
+    return refused
+
+
+ONE_KEY = [("fern", "web"), ("moss", "web"), ("moss", "telegram")]
+
+
+@pytest.mark.parametrize("order", [o for n in (2, 3) for o in itertools.permutations(ONE_KEY, n)], ids=str)
+def test_a_key_claimed_twice_opens_for_nobody_whatever_the_order(order):
     registry = ChannelRegistry()
-    registry.register("door", "fern", Adapter(name="web"), "WEB")
-    for almost in (False, None, 1, "true"):
-        with pytest.raises(WebhookKeyCollision) as said:
-            registry.register("door", "moss", Adapter(name="web"), allow_key_takeover=almost)
-        assert "door" not in str(said.value) and "fern" not in str(said.value)
-    assert registry.get("door").tenant_id == "fern" and registry.get("door").provider == "web"
-    registry.register("door", "moss", Adapter(name="web"), allow_key_takeover=True)
-    assert registry.get("door").tenant_id == "moss" and registry.all_for_tenant("fern") == []
+    assert claimed(registry, *order) == len(order) - 1
+    assert registry.get("door") is None and registry.keys() == []
+    for tenant in ("fern", "moss"):
+        assert registry.all_for_tenant(tenant) == [] and registry.for_tenant(tenant) is None
+        assert registry.for_provider(tenant, "web") is None
+    assert claimed(registry, *order) == len(order)                     # asking again changes nothing
+    assert registry.get("door") is None
+    assert registry.unregister("door") is False                        # there is no door to close
+    assert claimed(registry, order[0]) == 1 and registry.get("door") is None
 
 
-def test_the_same_tenant_replaces_its_own_channel():
+@pytest.mark.parametrize("order", [ONE_KEY[:2], ONE_KEY[1::-1]], ids=["fern first", "moss first"])
+@pytest.mark.parametrize("leaves,stays", [("fern", "moss"), ("moss", "fern")])
+def test_the_claim_that_is_left_opens_again(order, leaves, stays):
+    registry = ChannelRegistry()
+    claimed(registry, *order)
+    registry.withdraw(leaves, "telegram")                              # another family: nothing of this key
+    registry.withdraw("reed", "web")
+    assert registry.get("door") is None
+    registry.withdraw(leaves, "web")
+    assert registry.get("door").tenant_id == stays and registry.keys() == ["door"]
+    registry.withdraw(stays, "web")
+    assert registry.get("door") is None and claimed(registry, (leaves, "web")) == 0
+
+
+def test_a_closed_door_keeps_its_claim():
+    registry = opened(fern__whatsapp_evo="whatsapp", fern__web="web", moss__web="web")
+    registry.close("fern", "whatsapp")
+    assert registry.keys() == ["door-fern__web", "door-moss__web"]
+    assert claimed(registry, ("moss", "telegram"), key="door-fern__whatsapp_evo") == 1
+    assert registry.get("door-fern__whatsapp_evo") is None
+    registry.withdraw("fern", "whatsapp")
+    assert registry.get("door-fern__whatsapp_evo").tenant_id == "moss"
+
+
+def test_a_claim_with_nothing_behind_it_opens_nothing():
+    registry = ChannelRegistry()
+    assert registry.claim("door", "fern", "WEB") is registry.claim("door", "fern", "web") is True
+    assert registry.get("door") is None and registry.keys() == [] and registry.unregister("door") is False
+    assert registry.claim("door", "moss") is False
+    assert claimed(registry, ("moss", "")) == 1 and registry.get("door") is None
+    for blank in ("", " ", None):
+        with pytest.raises(ValueError):
+            registry.claim(blank, "fern")
+        with pytest.raises(ValueError):
+            registry.claim("door", blank)
+
+
+def test_a_key_claimed_twice_is_said_once_and_without_the_key(caplog):
+    registry = ChannelRegistry(digest=lambda text: f"sha-of-{len(text)}")
+    with caplog.at_level(logging.WARNING, LOG):
+        claimed(registry, ("fern", "web"))
+        assert caplog.records == []
+        claimed(registry, ("willow", "web"), ("fern", "web"), ("willow", "web"))
+    assert [r.getMessage() for r in caplog.records] == [
+        "event=webhook_key_claimed_twice key_sha=sha-of-4 claims=2 tenant_sha=sha-of-4,sha-of-6 "
+        "error=WebhookKeyCollision"]
+
+
+def test_the_same_channel_replaces_itself():
     registry = opened(fern__web="web")
-    new = Adapter(name="telegram")
-    entry = registry.register("door-fern__web", "fern", new, "Telegram")
-    assert registry.get("door-fern__web") is entry and entry.channel is new and entry.provider == "telegram"
+    new = Adapter(name="web")
+    entry = registry.register("door-fern__web", "fern", new, "Web")
+    assert registry.get("door-fern__web") is entry and entry.channel is new and entry.provider == "web"
     assert registry.keys() == ["door-fern__web"]
 
 

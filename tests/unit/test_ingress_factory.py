@@ -3,8 +3,10 @@
 import asyncio
 import hashlib
 import hmac
+import itertools
 import json
 import logging
+import random
 from functools import partial
 
 import pytest
@@ -329,14 +331,84 @@ async def test_a_store_that_returns_a_disabled_row_does_not_open_it():
     assert (await build_registry(Store(), build=live)).keys() == []
 
 
-async def test_a_key_two_tenants_claim_stays_with_the_first(caplog):
-    store = InMemoryChannelConfigStore(allow_shared_keys=True)
-    await store.upsert(row(tenant="fern", key="shared-door"))
-    await store.upsert(row(tenant="moss", key="shared-door"))
-    with caplog.at_level(logging.WARNING, LOG):
-        registry = await build_registry(store, build=live)
-    assert registry.get("shared-door").tenant_id == "fern"
-    assert "error=WebhookKeyCollision" in caplog.text and "shared-door" not in caplog.text
+class Rows:
+    """A store that holds whatever it was given, two rows with one key included."""
+
+    def __init__(self, *rows):
+        self.rows = list(rows)
+
+    async def list_all_enabled(self):
+        return [one for one in self.rows if one.enabled]
+
+    async def list_channels(self, tenant_id):
+        return [one for one in self.rows if one.tenant_id == tenant_id]
+
+
+@pytest.mark.parametrize("second", [
+    row(tenant="moss", key="shared-door"), row("web", tenant="moss", key="shared-door"),
+    row(tenant="moss", creds="{", key="shared-door"), row("signal", tenant="moss", key="shared-door"),
+    row("web", key="shared-door"),
+], ids=["same secret", "another provider", "unreadable", "unknown provider", "same tenant"])
+async def test_a_key_two_rows_claim_opens_for_neither(second, caplog):
+    for rows in itertools.permutations([row(key="shared-door"), second, row("web", key="own-door")]):
+        with caplog.at_level(logging.WARNING, "cogno_gateway.ingress"):
+            registry = await build_registry(Rows(*rows), build=live)
+        assert registry.get("shared-door") is None and registry.keys() == ["own-door"]
+        assert "event=webhook_key_claimed_twice" in caplog.text and "shared-door" not in caplog.text
+        caplog.clear()
+
+
+async def test_a_sync_never_opens_a_shared_key_for_the_other_one():
+    """While one tenant's rows are being read its door is closed, and still claimed."""
+    registry, seen = ChannelRegistry(), []
+
+    class Watched(Rows):
+        down = False
+
+        async def list_channels(self, tenant_id):
+            seen.append(registry.get("shared-door"))
+            await asyncio.sleep(0)
+            seen.append(registry.get("shared-door"))
+            if self.down:
+                raise ConnectionError
+            return await super().list_channels(tenant_id)
+
+    store = Watched(row(key="shared-door"), row(tenant="moss", key="shared-door"))
+    assert await sync_channel(registry, store, "moss", "telegram", build=live) is True      # nobody else yet
+    assert await sync_channel(registry, store, "fern", "telegram", build=live) is False
+    seen.clear()
+    for tenant in ("fern", "moss", "fern"):
+        assert await sync_channel(registry, store, tenant, "telegram", build=live) is False
+        assert registry.get("shared-door") is None
+    store.down = True
+    with pytest.raises(ConnectionError):
+        await sync_channel(registry, store, "fern", "telegram", build=live)
+    assert registry.get("shared-door") is None and set(seen) == {None}
+    store.down, store.rows[0] = False, row(key="new-door")                                 # re-keyed
+    assert await sync_channel(registry, store, "fern", "telegram", build=live) is True
+    assert registry.get("new-door").tenant_id == "fern"
+    assert registry.get("shared-door").tenant_id == "moss"
+
+
+async def test_what_is_open_depends_on_the_rows_and_not_on_how_they_arrived():
+    """Random rows with few keys: started in two orders and synced one by one, the doors are the same, and a
+    door is open only for the one row that claims its key."""
+    draw = random.Random(7)
+    doors = [f"door-{i}" for i in range(4)]
+    for _ in range(40):
+        places = draw.sample(list(itertools.product(("fern", "moss", "reed"), ("telegram", "web", "meta"))),
+                             draw.randint(1, 6))
+        rows = [row(provider, "{" if draw.random() < .2 else None, tenant=tenant,
+                    key=draw.choice(doors), enabled=draw.random() < .8) for tenant, provider in places]
+        started = [await build_registry(Rows(*order), build=live) for order in (rows, rows[::-1])]
+        synced = ChannelRegistry()
+        for one in draw.sample(rows, len(rows)):
+            await sync_channel(synced, Rows(*rows), one.tenant_id, one.provider, build=live)
+        for door in doors:
+            holders = [one for one in rows if one.enabled and one.webhook_key == door]
+            owner = holders[0].tenant_id if len(holders) == 1 and holders[0].credentials != "{" else None
+            for registry in (*started, synced):
+                assert getattr(registry.get(door), "tenant_id", None) == owner
 
 
 def test_the_hosts_layer_goes_around_every_channel_or_the_channel_is_left_out(caplog):

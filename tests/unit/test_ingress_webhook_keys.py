@@ -167,16 +167,14 @@ async def test_two_channels_cannot_hold_one_key():
     assert await store.list_channels("moss") == []
 
 
-async def test_the_option_keeps_both_rows_of_a_shared_key():
-    store = InMemoryChannelConfigStore(allow_shared_keys=True)
+async def test_no_option_lets_a_store_hold_a_key_twice():
+    with pytest.raises(TypeError):
+        InMemoryChannelConfigStore(allow_shared_keys=True)
+    store = InMemoryChannelConfigStore()
     await store.upsert(row(key="shared"))
+    await store.upsert(row(key="moved"))                        # the key is free once its row has another
     await store.upsert(row(tenant="moss", key="shared"))
-    assert (await store.get_by_webhook_key("shared")).tenant_id == "fern"
-    for almost in (1, "true", None):
-        strict = InMemoryChannelConfigStore(allow_shared_keys=almost)
-        await strict.upsert(row(key="shared"))
-        with pytest.raises(WebhookKeyCollision):
-            await strict.upsert(row(tenant="moss", key="shared"))
+    assert (await store.get_by_webhook_key("shared")).tenant_id == "moss"
 
 
 async def test_every_row_is_compared_whatever_the_first_says(monkeypatch):

@@ -145,7 +145,7 @@ veja `cogno/core/logging.py` no host como referência.
   raises or answers something that is no address. The address, the host name and what
   it resolved to never go in: the first two are the customer's, and the third is a map of the network. A
   host that names the tenant some other way passes its own `on_refused` and this line is not written.
-- **`cogno_gateway.ingress` logs nine events, and no line of it carries a webhook key, a secret, an address or
+- **`cogno_gateway.ingress` logs ten events, and no line of it carries a webhook key, a secret, an address or
   a person's id in clear.** A tenant is `tenant_sha=` and a conversation `session_sha=`: the digest the host's
   `digest` makes, or `-`. `error=` is an exception's class. `provider=` and `family=` are one plain word, or
   `-` for a stored value that is not one.
@@ -157,12 +157,15 @@ veja `cogno/core/logging.py` no host como referência.
     stopped waiting for its owner, so the two may be answered out of order. WARNING on
     `event=inbound_window_aborted` (`session_sha=`, `buffered=`): the process stopped with messages waiting;
     the provider was already answered, so that many texts are lost.
+  - WARNING on `event=webhook_key_claimed_twice` (`key_sha=`, `claims=<n>`, `tenant_sha=<a>,<b>`,
+    `error=WebhookKeyCollision`): that many channels hold one webhook key, so it opens for none of them until
+    one is left. `key_sha=` is the host's digest of the key. Once per claim after the first.
   - WARNING on `event=channel_provider_ambiguous` (`tenant_sha=`, `family=`, `candidates=<n>`): two live
     channels of one family, and one had to be chosen.
   - WARNING, one per row while channels are built: `event=channel_secret_missing` (built, and it rejects every
     delivery until it has one), `event=group_bot_handle_missing` (a mention never calls the bot),
     `event=channel_build_failed`, `event=channel_unknown_provider` and `event=channel_row_skipped` (that row is
-    not live and the others are; `error=WebhookKeyCollision` is a key that another tenant holds).
+    not live and the others are; `error=WebhookKeyCollision` is a key that another channel claims too).
 - Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request). Isto inclui o
   `parse_own_message` (a irmã de `parse_inbound` que lê uma mensagem `fromMe` vinda de outro
   aparelho): é um parser puro e **não emite log nenhum**. O `OwnMessage.source` — o palpite do
