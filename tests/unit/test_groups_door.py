@@ -16,7 +16,8 @@ from cogno_gateway.groups import door as doors
 from cogno_gateway.groups.door import (GroupDoor, GroupTurn, author_marks_allow, engage_session_id,
                                        is_admin_class, is_spontaneous, reply_may_call, room_is_open,
                                        room_lock_key, room_spend_allows, spend_share, triggered)
-from cogno_gateway.groups.registry import Group, InMemoryGroupStore, invalidate_doors
+from cogno_gateway.groups.registry import (Group, InMemoryGroupStore, invalidate_doors,
+                                           record_room_from_message)
 
 T, OTHER, ROOM = "tenant-a", "tenant-b", "room-5"
 OPEN = Group(T, ROOM, enabled=True, daily_budget_set=True, daily_budget_brl=8.0, persona_id="GUIDE")
@@ -301,13 +302,48 @@ async def test_a_read_that_crosses_the_closing_of_a_room_never_leaves_it_open():
     assert await door.room(T, ROOM) is None and store.reads == 2
     assert await door.room(T, ROOM) is None
 
-    # a tenant written at every single read is one nobody can answer for, and the asking ends
+    # a tenant written at every single read: the asking ends, the last answer is given and none of it is held
     store.rows, store.meanwhile = [OPEN], lambda: invalidate_doors(T)
     door.invalidate(T)
     before = store.reads
-    assert await door.room(T, ROOM) is None and store.reads == before + 3
-    store.meanwhile = None
-    assert await door.room(T, ROOM) == OPEN
+    assert await door.room(T, ROOM) == OPEN and store.reads == before + 3
+    assert door.known(T, ROOM) is False
+    assert await door.known_fresh(T, ROOM) is True and store.reads == before + 6
+
+    # and it is the LAST one: a room closed during the first of those reads is shut in the answer
+    def _closed_then_written():
+        store.rows = [dataclasses.replace(OPEN, enabled=False)]
+        invalidate_doors(T)
+    store.meanwhile = _closed_then_written
+    assert await door.room(T, ROOM) is None and store.reads == before + 9
+
+
+async def test_rooms_that_register_together_never_silence_the_one_that_is_open():
+    class _Slow(InMemoryGroupStore):
+        async def list_groups(self, tenant_id):
+            rows = await super().list_groups(tenant_id)
+            await asyncio.sleep(0)
+            return rows
+
+    store = _Slow()
+    store.put_policy(OPEN)
+    door = GroupDoor(store, flag=True, cache_s=30.0, recheck_s=2.0, clock=lambda: 0.0)
+
+    async def _born(n):
+        for _ in range(n):
+            await asyncio.sleep(0)
+        first = SimpleNamespace(conversation_id=f"new-{n}", channel="whatsapp")
+        return await record_room_from_message(store, T, first, flag=True)
+
+    async def _asks(n):
+        for _ in range(n):
+            await asyncio.sleep(0)
+        return await door.room(T, ROOM), await door.room(T, f"new-{n}")
+
+    said = await asyncio.gather(*(_born(n) for n in range(40)), *(_asks(n) for n in range(40)))
+    assert said[:40] == ["registered"] * 40
+    assert [room for room, _new in said[40:]] == [OPEN] * 40
+    assert [new for _room, new in said[40:]] == [None] * 40             # and what is new is closed
 
 
 async def test_a_door_nobody_uses_is_not_kept_alive():

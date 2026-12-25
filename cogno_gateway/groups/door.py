@@ -223,9 +223,12 @@ class GroupDoor:
     async def _read(self, tenant_id: str, now: float) -> "Optional[tuple[float, dict[str, Group]]]":
         """The tenant's rooms, read and held; ``None`` when they cannot be read. A read that crosses an
         :meth:`invalidate` may carry the row as it was BEFORE the write, so it is made again and never held.
-        A row of another tenant is nobody's room here."""
+        When the tenant's rooms are written at every one of the reads, the last is the answer to this question
+        alone: many rooms registered at once must not silence one that is open. A row of another tenant is
+        nobody's room here."""
         if self._store is None:
             return None
+        rooms: "dict[str, Group]" = {}
         for _ in range(_READS_PER_QUESTION):
             before = self._forgotten.get(tenant_id, 0)
             try:
@@ -238,7 +241,7 @@ class GroupDoor:
                 hit = (now, rooms)
                 self._cache[tenant_id] = hit
                 return hit
-        return None
+        return now, rooms
 
 
 # ── the room's money ──────────────────────────────────────────────────────────────────────────
