@@ -1310,6 +1310,22 @@ async def test_what_is_written_as_the_conversation_ends_is_not_sent_after_it():
             assert (bool(outcome), outcome.kind) == (False, "none")              # the agent answers them
 
 
+async def test_what_was_on_its_way_reaches_its_contact_also_when_they_are_with_somebody_again():
+    """What stays open, as the module says it: the line and the goodbye are theirs, and arrive in the new one."""
+    rig = Rig()
+    row = (await rig.start()).handoff
+
+    async def slow(to, text):
+        if text == "one moment":
+            assert await rig.relay_of.finish(row, send=slow)
+        if text.startswith("finished_client"):
+            assert (await rig.start(agent="Rue")).handoff.agent_id == "Rue"
+        return await rig.send(to, text)
+    rig.said()
+    assert (await rig.write("Sable", "one moment", send=slow)).delivery is S.SENT
+    assert [t for to, t in rig.said() if to == "cli"] == ["opening_client", "finished_client|Bot", "one moment"]
+
+
 async def test_the_history_of_a_conversation_that_ended_is_not_shown():
     rig = Rig()
     row = (await rig.start()).handoff

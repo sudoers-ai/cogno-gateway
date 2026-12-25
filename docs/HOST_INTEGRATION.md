@@ -945,6 +945,11 @@ What keeps a message from the wrong person is this, and all of it is the host's:
   `delivery` is `NOT_SENT`: the attendant has to be told that it went nowhere. A function around the relay that
   returns a `bool` loses that. If `relay` raises, never send the message again: it may have gone.
 
+One thing stays open. A contact who is handed to a person again before what was on its way for them arrived (the
+goodbye, or a last message of the attendant) reads it in the new conversation. It was written to them, but about the
+last one. It takes a new hand-off within the time of one send, so a turn of the agent in between, two seconds of it,
+is normally enough. If you hand over with no turn, leave those seconds yourself.
+
 What the host runs, and keeps:
 
 - Call `expire` and `remind` on a timer, about once a minute. They are safe in two processes at once. `expire`

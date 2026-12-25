@@ -47,7 +47,9 @@ the next conversation began, and the answer to the one contact would go to the o
 somebody it was not written for:
 
 * a message ALREADY marked when the conversation ended, whose send was beginning or on its way, may arrive after
-  the goodbye. It lasts one send, and it goes to the person it was written to;
+  the goodbye. It lasts one send, and it goes to the person it was written to. A contact who is with a person
+  again within that send reads it, and the goodbye, in the new conversation: it takes a new handoff in less time
+  than one message takes to arrive, and a turn of the agent in between normally takes longer;
 * what a contact wrote in line and was not carried when the conversation ended is not sent after it. The contact
   heard the goodbye, and the lines are in :meth:`HandoffStore.messages`, for the host to give to the agent. The
   log says how many only when the notice had been accepted: ended before it, nobody read any of them;
