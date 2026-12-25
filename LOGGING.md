@@ -220,7 +220,8 @@ they are one plain lower-case word.
   `error=`: a reader or a hook of the host failed, and the handoff went on without it.
 - **WARNING `event=relay_lines_not_carried`**, with `kept=<n>`, `of=<n>` and `error=<class|none>`: of what a
   contact wrote while waiting, that many lines did not reach the attendant. The channel refused them twice, or
-  the conversation ended first. They are among the messages of the store.
+  the conversation ended first. They are among the messages of the store. A conversation that ended before its
+  notice was accepted writes no such line, and nobody read anything of it.
 - **INFO `event=relay_command_not_carried`** and **`event=relay_repeat_dropped`**: something the attendant
   wrote did not go to the contact, because it is a slip of a command or the message they had just sent.
   **INFO `event=relay_late_refused`**: it was written before they were told whom they are with now, or while

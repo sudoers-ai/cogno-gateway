@@ -49,7 +49,8 @@ somebody it was not written for:
 * a message ALREADY marked when the conversation ended, whose send was beginning or on its way, may arrive after
   the goodbye. It lasts one send, and it goes to the person it was written to;
 * what a contact wrote in line and was not carried when the conversation ended is not sent after it. The contact
-  heard the goodbye, the lines are in :meth:`HandoffStore.messages`, and the log says how many;
+  heard the goodbye, and the lines are in :meth:`HandoffStore.messages`, for the host to give to the agent. The
+  log says how many only when the notice had been accepted: ended before it, nobody read any of them;
 * a message whose answer was lost is not sent again, and nobody knows whether it arrived;
 * a process that dies takes with it what it had in hand: the lines it was carrying, which stay in the store, and
   a goodbye it had not said. The row is right, so the next message goes where it should.
@@ -385,7 +386,8 @@ OPEN_REFUSALS = frozenset({"already_open", "both_sides"})
 @runtime_checkable
 class HandoffStore(Protocol):
     """The handoffs of every company and the messages they carried. Every method that names a row names its
-    company, and answers nothing about another's.
+    company, and answers nothing about another's. Nothing here deletes: how long a closed row and the words in it
+    are kept is for the host to say, and to do.
 
     **These are one step each**, and a database adapter has to make them so (a transaction that locks the
     attendant, a unique index), because two processes may ask at once:
@@ -1074,10 +1076,11 @@ class HumanRelay:
         after the next conversation began, and the attendant would answer this contact in that one. Ask again when
         the row has an ``announced_at``, or a minute after the last notice (``called_at``).
 
-        Whoever ends it announces it, once: ``on_finish`` (the host keeps what was said), the attendant, the
-        contact, and then the next in line is called, unless ``promote=False``, which leaves them to the next
-        pass of :meth:`expire`. ``paused`` says that nobody answers after the attendant, and the contact is
-        then promised nothing; that it could not be asked reads the same."""
+        Whoever ends it announces it, once: ``on_finish`` (the host keeps what was said; the endings of
+        :meth:`expire` have no such call), the attendant, the contact, and then the next in line is called, unless
+        ``promote=False``, which leaves them to the next pass of :meth:`expire`. ``paused`` says that nobody
+        answers after the attendant, and the contact is then promised nothing; that it could not be asked reads
+        the same."""
         if not await self._ends(row):
             return FinishOutcome(False)
         if on_finish is not None:
@@ -1096,7 +1099,7 @@ class HumanRelay:
         """End it in the store, once, unless somebody may be telling the attendant whom they are with."""
         if row.announced_at is None:
             if row.status == QUEUED and await self.store.finish(row.tenant_id, row.id, was=QUEUED):
-                return True                                  # nobody is told of a contact in line that it is their turn
+                return True                                  # in line: no notice of it is on its way
             at = self._now(None)
             if not await self.store.call(row.tenant_id, row.id, at=at, called_before=at - _CALL_S):
                 still = await self.store.active_by_id(row.tenant_id, row.id)      # announced since it was read?

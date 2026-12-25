@@ -962,8 +962,26 @@ What the host runs, and keeps:
 - **Rows that were open before you had this package** have no `announced_at`, and would be announced again. Give
   an active one its `created_at`, once, when you switch. Only those: in a row opened since, a missing
   `announced_at` says that the attendant may not know, and after a minute they are told again.
-- `on_finish` runs when a conversation ends. `store.messages` then has what the contact wrote in line too, and
-  `event=relay_lines_not_carried` says how much of it the attendant never got.
+- **`on_finish` runs for the endings that go through `finish`**: the attendant's word and your button. It does not
+  run when `expire` ends a conversation (too long in line, silent, five minutes with no notice accepted), nor when
+  the notice certainly did not reach the attendant. What has to be kept of every ending is read from the store.
+- **What a contact wrote while waiting, and nobody read, is yours to deliver.** Once the conversation ended, those
+  lines are carried no more: not after the goodbye, and not in another conversation. They belong to the contact and
+  stay in the store. On the contact's next turn, give them to your agent as "not read", once, or the contact has to
+  write everything again:
+
+  ```python
+  kept = await store.messages(row.tenant_id, row.id)      # `row`: a closed one of this contact, from your own table
+  unread = [text for direction, text in kept if direction == CLIENT_IN]
+  ```
+
+  In a row that closed with no `announced_at` nobody read any of them, and the log does not say so. In one that has
+  it, `CLIENT_IN` is everything the contact wrote, and `event=relay_lines_not_carried` says how many of the lines of
+  the wait the attendant did not get, not which: give them as "may not have been read".
+- **Conversations are kept until you delete them.** No row and no message expires, and the library has no call that
+  deletes one: `InMemoryHandoffStore` keeps them as long as the process lives. They are words of people. In your own
+  store, delete the closed rows (`CLOSED_STATUSES`) and their messages by age, after the "not read" were delivered,
+  and all of a person's or a company's when it is erased.
 - `reasons=` is the closed set of what `start` may write as `reason=` in a log line. Without it the line says
   `other`.
 - `RelayCommands.search_name` takes the host's search by name, so a slip of the ending word is not carried to

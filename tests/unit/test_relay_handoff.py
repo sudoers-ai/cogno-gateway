@@ -1,6 +1,7 @@
 """A conversation goes to a person and comes back: one at a time, and nothing said twice."""
 
 import asyncio
+import inspect
 import logging
 from dataclasses import fields
 from types import SimpleNamespace
@@ -577,6 +578,27 @@ async def test_a_conversation_is_ended_from_outside_when_nobody_is_telling_the_a
     called = await rig.store.open("acme", "cli", "Sable", client_label="Cli")
     was_in_line = H.replace(called, status=QUEUED)                        # called since the panel read it
     assert not await rig.relay_of.finish(was_in_line, send=rig.send) and rig.statuses()[-1] == ACTIVE
+
+
+async def test_what_was_written_in_line_stays_in_the_store_whoever_ends_it(caplog):
+    """The words of a contact nobody read are the host's to deliver: no ending of a sweep calls a hook of the host,
+    and the log counts only the lines of a conversation that had begun."""
+    rig = Rig()
+    rig.answers["Rue"] = None                                             # nobody knows whether Rue was told
+    await rig.start()
+    rows = [(await rig.start("two")).handoff, (await rig.start("three", agent="Rue")).handoff]
+    for contact in ("two", "three"):
+        assert (await rig.write(contact, f"{contact} waits")).kind == "queued"
+    rig.now += 601
+    assert (await rig.expire(idle_ttl_s=None)).changed == 2
+    assert rig.statuses() == [ACTIVE, H.EXPIRED, UNREACHABLE]
+    assert [await rig.store.messages("acme", r.id) for r in rows] == [
+        [(CLIENT_IN, "two waits")], [(CLIENT_IN, "three waits")]]
+    assert "relay_lines_not_carried" not in caplog.text and "waits" not in "".join(t for _, t in rig.sent)
+    rig.now += 10 ** 8                                                    # years: a closed row stays as it was
+    await rig.expire()
+    assert await rig.store.messages("acme", rows[0].id) == [(CLIENT_IN, "two waits")]
+    assert not {"on_finish"} & set(inspect.signature(HumanRelay.expire).parameters)
 
 
 async def test_a_notice_somebody_else_got_through_is_followed_up_once():
