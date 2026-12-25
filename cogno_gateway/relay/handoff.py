@@ -1183,7 +1183,7 @@ class HumanRelay:
             if given_up:
                 at = self._now(None)                         # not while somebody is telling them
                 if not (await self.store.call(row.tenant_id, row.id, at=at, called_before=at - _CALL_S)
-                        and await self.store.finish(row.tenant_id, row.id, status=UNREACHABLE, was=ACTIVE)):
+                        and await self.store.finish(row.tenant_id, row.id, status=UNREACHABLE)):
                     continue
                 changed += 1
             send = await self._sender(send_for, row.tenant_id)
@@ -1239,7 +1239,7 @@ class HumanRelay:
             # have ended since, and the attendant be with somebody else.
             still = await self.store.active_by_id(row.tenant_id, row.id)
             if still is None or still.last_activity_at > row.last_activity_at:
-                if still is not None and not late:
+                if not late:
                     await self.store.unmark_reminded(row.tenant_id, row.id)
                 continue
             failed: Optional[Exception] = None

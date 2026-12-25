@@ -244,6 +244,22 @@ async def test_a_contact_called_while_the_line_is_being_announced(fails):
     assert (await rig.store.active_by_client("acme", "two")) and rig.statuses() == [H.FINISHED, ACTIVE]
 
 
+async def test_a_contact_who_asks_again_while_the_line_is_being_announced_hears_of_the_new_place_only():
+    rig = Rig()
+    await rig.start()
+    asked = []
+
+    async def slow(to, text):
+        if text.startswith("queued_agent|") and not asked:
+            asked.append(await rig.store.queued_by_client("acme", "two"))
+            await rig.store.finish("acme", asked[0].id, status=H.EXPIRED)
+            assert (await rig.start("two")).client is S.SENT
+        return await rig.send(to, text)
+    rig.said()
+    assert (await rig.start("two", send=slow)).client is S.UNKNOWN
+    assert [t for to, t in rig.said() if to == "two"] == ["queued_client"]
+
+
 async def test_a_conversation_that_ended_while_its_notice_failed_promises_nothing():
     rig = Rig()
 
@@ -751,6 +767,7 @@ async def test_an_attendant_nobody_can_be_sure_of_gives_the_contact_back(paused)
     assert [m for m in rig.said() if m[0] in ("Sable", "cli")] == [
         *notices, ("Sable", "finished_agent|Cli"), ("cli", goodbye)]
     assert [o.changed for o in outcomes] == [0] * 9 + [2]                 # and the one with no channel
+    assert not any(o.called or o.not_sent for o in outcomes)              # nobody knows who was called
     assert rig.statuses() == [UNREACHABLE, QUEUED, UNREACHABLE]
     rig.answers = {}
     assert (await rig.expire(**given)).called == 1 and rig.said()[0] == ("Sable", "promoted|Two")
@@ -781,6 +798,12 @@ async def test_a_doubt_begins_a_conversation_only_by_the_option():
         assert (row.announced_at is not None) is begins
         assert rig.said()[-1] == ("cli", "opening_client" if begins else "queued_client")
         assert (await rig.write("Sable", "hi")).kind == ("agent" if begins else "late")
+    rig = Rig(options=RelayOptions(confirm_in_doubt=True))               # and never what certainly did not go
+    row = await rig.store.open("acme", "cli", "Sable", client_label="Cli")
+    rig.answers["Sable"] = REFUSED
+    rig.now += 60
+    assert (await rig.expire()).called == 0
+    assert (await rig.store.active_by_id("acme", row.id)).announced_at is None
 
 
 async def test_when_a_message_arrived_has_to_be_said_and_to_be_a_moment():
@@ -1421,6 +1444,8 @@ async def test_a_reminder_that_did_not_go_is_tried_again_and_one_in_doubt_is_not
 async def test_a_late_reminder_never_names_somebody_the_attendant_left(meanwhile, option):
     """The channel of the first company takes long, and the attendant of the second goes on meanwhile."""
     rig = Rig(options=RelayOptions(mark_reminder_after_sending=option))
+    if option:
+        rig.store.unmark_reminded = None                                  # there is no mark to take back
     await rig.start("first", agent="Umber", tenant_id="globex")
     row = (await rig.start()).handoff
     rig.now += 1
@@ -1571,6 +1596,11 @@ async def test_a_row_is_promoted_only_into_a_free_place():
     assert (told.last_activity_at, told.announced_at) == (1060.0, 1060.0)
     await rig.store.finish("acme", waiting.id)
     assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "e", waiting=True) is False
+    never_told = await rig.store.open("acme", "three", "Rue", client_label="Three")
+    in_line = await rig.store.open("acme", "four", "Rue", client_label="Four")
+    assert (never_told.called_at, in_line.called_at) == (1007.0, None)
+    await rig.store.finish("acme", never_told.id)
+    assert await rig.store.record_message("acme", never_told.id, CLIENT_IN, "x", waiting=True) is False
 
 
 async def test_an_activity_is_marked_and_taken_back():
