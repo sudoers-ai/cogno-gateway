@@ -126,6 +126,21 @@ is what the file SAYS: never use it to identify a person or to authorise anythin
 in time are left out and counted in `backdated` and `left_out`; a file with many of them is one to ask
 about.
 
+## What a host keeps of a reaction, a poll and a photo
+
+The adapters hand a host an event; three small modules say what to keep of it. Each is a contract with
+an in-memory double for development and tests: the gateway still opens no database, so a host that runs
+more than one process brings its own adapter over one. Import them by module.
+
+- **`cogno_gateway.turn_reactions`**: `TurnReactionStore`, one standing 👍/👎 per (turn, member). In a
+  room every member has a vote, and the same member changing their mind replaces it.
+- **`cogno_gateway.polls`**: `PollStore`, the poll that was sent, found by the id the provider gave it,
+  and one standing vote per member. `tally` counts them: a vote that was **not read** is reported in
+  `unread` and never as a `0` for an option, and a vote taken back in `retracted`.
+- **`cogno_gateway.media_carry`**: `GroupMediaCarry`, the photo or document a member drops in a
+  room just BEFORE calling the bot. It is kept in memory for two minutes, for that author in that room
+  only, and handed over once, to the message that calls the bot.
+
 ## Reaching the provider: two budgets, and a family that answers
 
 A reply is lost the same way whether the provider refused it or the connection never finished
@@ -223,6 +238,63 @@ tomorrow at 9?" is answered as if it had just arrived. Nothing at this layer can
 apart, so the caller decides. `build_telegram_registrar()` returns a real registrar when
 `COGNO_PUBLIC_URL` (or `COGNO_BASE_URL`) is set and `NullTelegramRegistrar` otherwise — which
 reports *why* on every call instead of being a `None` the call site must remember to branch on.
+
+When the public address changes, every bot keeps delivering to the old one, with no error anywhere.
+`cogno_gateway.telegram_webhook_sweep` is the periodic pass that puts them right: it reads each bot's
+webhook, writes only the ones that point elsewhere, and touches nothing while your own address does not
+answer. What runs it, and how often, is yours; run it in one place.
+
+```python
+from cogno_gateway.telegram_webhook_sweep import http_info_reader, sweep_pass
+
+report = await sweep_pass(channels, read_info=http_info_reader(),       # channels.list_all_enabled()
+                          resolve=lambda: urls.resolved_url(8080, ("COGNO_PUBLIC_URL",)),
+                          fingerprint=digest)                           # how a log line names a tenant
+```
+
+## An address somebody else typed
+
+`ChannelConfig.base_url` is often typed by a customer, and your SERVER connects to it. Unchecked,
+`http://127.0.0.1:…` or a name that resolves to a private address makes the server ask its own
+neighbours on the caller's behalf (SSRF). `cogno_gateway.outbound_address` is the one definition of "is
+that destination public", for when the address is saved and again when it is used:
+
+```python
+from cogno_gateway.outbound_address import PUBLIC, OutboundGuard
+
+guard = OutboundGuard(own_urls=(lambda: "https://my.app",))      # required: where YOU are published
+if await guard.url_destination(typed) != PUBLIC:                 # public | internal | unresolved | invalid
+    ...                                                          # refuse the save; else store the mark
+Channel = guard.guarded_channel_class(EvolutionChannel, public_only=True)   # and check at every call
+```
+
+A host is never judged by how it is written (`0x7f000001`, `2130706433` and `127.1` are all 127.0.0.1):
+it is resolved, and every address that comes back must be public. On any doubt the answer is a refusal.
+The resolver and the rule on one address are parameters, with safe defaults. See
+[`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#7-an-address-somebody-else-typed).
+
+## The address providers deliver to
+
+A webhook is a promise that an address answers, and when it stops nothing reports it.
+`cogno_gateway.public_url` answers two questions about that address:
+
+```python
+from cogno_gateway.public_url import PublicUrls, probe_url
+
+urls = PublicUrls()                                  # one per process: the cache is the object's
+urls.warm_cache()                                    # once, while the process starts (it blocks)
+base = urls.link_base(8080, ("COGNO_PUBLIC_URL",))   # per message: never waits for the network
+alive = await probe_url(base)                        # True / False / None: there was nothing to ask
+```
+
+A box reached through an ngrok tunnel changes address when the tunnel restarts, and a variable read at
+boot then names a dead one. `link_base` follows the live tunnel of a local port, asked of the agent on
+loopback by a background refresh, and falls back to the variables you name when there is no agent.
+Ports, variables and tunnel names are yours: none is assumed. A start-up script has the same rule:
+
+```bash
+curl -s localhost:4040/api/tunnels | python -m cogno_gateway.public_url --pick 8080
+```
 
 ## Install
 

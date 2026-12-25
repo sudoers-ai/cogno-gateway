@@ -115,6 +115,28 @@ veja `cogno/core/logging.py` no host como referência.
 - **WARNING em `event=ip_family_unavailable`** — o httpx deixou de expor o sítio onde a queda de
   família se instala. O envio continua a funcionar (sem a queda); a linha existe porque uma
   protecção que desaparece em silêncio é pior do que não a ter.
+- **WARNING on `event=public_url_unreachable`, with `url=` and `error=<class>`.** One failed probe of the
+  deployment's OWN advertised address (`probe_url`): a fact, not yet an outage, so whoever raises the
+  alarm counts how many failed in a row. The address is the operator's and is what providers were told,
+  like the `base=` of `webhook_base_unreachable`; the exception goes by its class only. An address that
+  answers with an error status is reported by the return value and logs nothing.
+- **`event=telegram_webhook_heal` and `event=telegram_webhook_sweep_swept` are the periodic pass of
+  `telegram_webhook_sweep`, and carry no token.** The first is one line per bot that was not already
+  right: `outcome=healed|skipped` is INFO, `outcome=unauthorized|failed` WARNING with `status=`,
+  `step=read|register` and `error=<class>`; `outcome=public_url_down channels=<n>` is one WARNING for the
+  whole pass, which touched nothing. The second is one INFO at the end of a pass (`source=`, `healed=`):
+  a milestone every few minutes, not per request. This runs outside any request, so the host's tenant
+  context is not there: `tenant_sha=` is the digest the host's `fingerprint` makes, or `-`, and never the
+  id. The Bot API URL, the text of an exception and Telegram's own description never go in these two. A
+  registration Telegram refuses leaves the registrar's own WARNING as well, `telegram_setwebhook_failed`,
+  with `key=` and, in `desc=`, that description.
+- **WARNING on `event=outbound_address_refused`, with `surface=` and `reason=` only.** A destination
+  somebody typed was not public. `surface=` is the door (`channel_use`, `channel_media`, or the name a host
+  gives its own), `reason=` is `internal`, `unresolved` or `invalid`. `internal` is also what a check that
+  could not be made says: many of them at once, for addresses that were fine, is an `own_urls` reader that
+  raises or answers something that is no address. The address, the host name and what
+  it resolved to never go in: the first two are the customer's, and the third is a map of the network. A
+  host that names the tenant some other way passes its own `on_refused` and this line is not written.
 - Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request). Isto inclui o
   `parse_own_message` (a irmã de `parse_inbound` que lê uma mensagem `fromMe` vinda de outro
   aparelho): é um parser puro e **não emite log nenhum**. O `OwnMessage.source` — o palpite do

@@ -14,6 +14,40 @@
     fits the order cannot be told from a real one.
   - The file is untrusted: ceilings on bytes, lines and messages, nothing extracted to disk, and a
     refusal is `ExportRefused` with a closed `code` and never a word of the file.
+- **`cogno_gateway.turn_reactions`: one standing vote per (turn, member).** `TurnReactionStore` is the
+  contract and `InMemoryTurnReactionStore` its double for development and tests. A second reaction of
+  the same member replaces the first; a reactor with no id records nothing.
+- **`cogno_gateway.polls`: a poll that was sent and the votes on it.** `PollStore` finds a poll by the
+  provider's message id or poll id and keeps one vote per member; `InMemoryPollStore` is its double.
+  `tally` is the one count: a vote that was not read goes to `unread` and never to an option as a `0`,
+  a vote taken back goes to `retracted`, and an option nobody chose is a real `0`.
+- **`cogno_gateway.media_carry`: the photo sent just before the question.** `GroupMediaCarry`
+  keeps the last image or document a member dropped in a room without calling the bot, in memory only,
+  for `ttl_s` (two minutes by default), scoped to that author in that room, and hands it over once.
+- **`cogno_gateway.public_url`: the address providers deliver to, live and proved.** `PublicUrls`
+  follows the tunnel of a local port (the ngrok agent's own API, on loopback) and falls back to the
+  variables the caller names. The readers that run per message read a cache and never wait for the
+  network. `probe_url` asks an address for its `/health` and has three answers: `None` is "there was
+  nothing to ask". `python -m cogno_gateway.public_url --pick PORT` gives a script the same rule. New
+  log event: `public_url_unreachable`.
+- **`cogno_gateway.telegram_webhook_sweep`: point every Telegram bot back at the live address.**
+  `sweep_pass` reads each bot's webhook and registers again only the ones that point elsewhere, through
+  the same registrar that connected them. Nothing is read or written while the deployment's own address
+  does not answer, and one bot that fails never stops the others. New log events:
+  `telegram_webhook_heal` and `telegram_webhook_sweep_swept`, with no token in either.
+  `telegram_provisioning.telegram_webhook_url` is the one spelling of a bot's delivery address.
+- **`cogno_gateway.outbound_address`: is an address somebody typed a public one?** `OutboundGuard` answers
+  `public`, `internal`, `unresolved` or `invalid` for a URL or a host, and only the first lets a call go
+  out. The host is resolved, never read, so a decimal, octal or hexadecimal spelling of an internal
+  address is that address; an IPv6 address that carries an IPv4 one is judged as it; an address of this
+  machine and a name this deployment is published on (`own_urls`, required) are refused.
+  Whatever is not known is refused: a lookup that fails or answers nothing, an answer nobody can read, a
+  rule or a reader that raises. The name looked up is the one the client connects to, byte for byte.
+  `guarded_channel_class` checks a WhatsApp adapter's `base_url` before every call, `public_transport`
+  checks the literal address at the moment of connecting, `marked_host_is_internal` is the same question
+  for a mail server (`allow_unresolved=True` leaves a name with no address to the client), and
+  `address_fields` finds the entries of a stored configuration that name an address. New log event:
+  `outbound_address_refused`.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.

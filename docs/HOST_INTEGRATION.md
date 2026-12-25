@@ -19,6 +19,15 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Outbound **markup** — markdown bold into the channel's own dialect | **gateway** |
 | Reading an exported WhatsApp conversation (`cogno_gateway.whatsapp_export`) | **gateway** |
 | Who an exported name is, and which of its messages are kept | **host** |
+| What is kept of a member's reaction (`turn_reactions`) and of a poll and its votes (`polls`) | **gateway** (the contract and an in-memory double) |
+| Which of a poll's options a Telegram index names, and who may see who voted | **host** |
+| The photo a member dropped in a room just before calling the bot (`media_carry`) | **gateway** keeps it for a moment, in memory; the **host** says which message called |
+| Which address of this deployment is live now, and whether it answers (`public_url`) | **gateway** |
+| The ports, the variables and the tunnel names that address is found by; the alarm when it is down | **host** |
+| One pass that points every Telegram bot back at the live address (`telegram_webhook_sweep`) | **gateway** |
+| Where the channels are kept, and the schedule of that pass | **host** |
+| Is an address somebody typed a public one, at the save and at every call (`outbound_address`) | **gateway** |
+| Who is held to that rule, and the mark on the stored row | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -552,3 +561,89 @@ the POST signature is `cloud.verify(headers=, body=)` (HMAC-SHA256).
 `ChannelConfig` is host-injected per tenant (resolve creds from your DB/secrets
 store and build the channel per request, or cache per tenant). The gateway never
 reads a database, an env var, or a secret on its own.
+
+---
+
+## 6. The address you are reached at
+
+The address you hand to `EvolutionWhatsAppProvisioner(webhook_base=…)` and
+`TelegramWebhookRegistrar(webhook_base=…)` is also the one the links of a message are built on. On a
+real domain it never moves and a variable is enough. Behind a tunnel it does, so ask for it when you use
+it, with `cogno_gateway.public_url`:
+
+| You are | Call | Network |
+| --- | --- | --- |
+| starting the process | `urls.warm_cache()` | one blocking ask |
+| building a link, inside a turn | `urls.link_base(port, url_envs)` | never: a cache, refreshed in the background |
+| telling a person an address, as a fact | `urls.live_link_base(port)` | never, and `""` unless the tunnel is live |
+| about to WRITE the address into a provider | `urls.resolved_url(port, url_envs)` in a thread, then `probe_url(url)` | asked now, twice |
+
+Two public addresses on one local port are told apart by the NAME of the tunnel: list it in
+`PublicUrls(skip_tunnels=("…",))`, so it is never picked by port, and read it with
+`named_link_base(name, url_envs, fallback=…)`.
+
+`NGROK_API` says where the agent answers (`http://localhost:4040/api` by default). `NGROK_API=off` says
+there is none and nothing is asked, which is also what a test run wants.
+
+`probe_url` answers `None` when there is nothing to ask. Do not count it as a failure, and count more
+than one `False` in a row before you raise an alarm: a restart is a few seconds of `502`.
+
+### Pointing the Telegram bots back at it
+
+`telegram_webhook_sweep.sweep_pass` is one pass over your enabled channels. Schedule it (15 minutes is
+the default of `sweep_interval_s()`; `COGNO_TELEGRAM_WEBHOOK_SWEEP_SECONDS=0` turns it off), and give it:
+
+- `channels`, an object with `list_all_enabled()`: rows with `provider`, `tenant_id`, `webhook_key` and
+  `credentials` (`token`, `secret`), already decrypted;
+- `resolve`, asked on EVERY pass, in a thread: `lambda: urls.resolved_url(port, url_envs)`. An address
+  read once at boot is the dead one after it changes;
+- `fingerprint`, the digest a log line names a tenant by. Without it the line says `tenant_sha=-`; the
+  id itself is never written.
+
+It is a WRITER on a third party. Two processes that resolve different addresses (a staging copy, an old
+unit still running) take every bot from each other on every pass, so run it in exactly one.
+
+---
+
+## 7. An address somebody else typed
+
+If a customer can type a `base_url` (or a mail server, or an image address your server fetches), hold it
+to `cogno_gateway.outbound_address` at BOTH moments:
+
+1. **At the save.** Check every entry of `address_fields(config)`, not a list of names you know:
+   `await guard.url_destination(value)` must be `PUBLIC`. Then store `PUBLIC_ONLY_KEY: True` beside it, and
+   drop that key from whatever the caller sent: the mark is yours. An operator who runs a messaging
+   service on the same machine is a normal deployment: save that address without the mark.
+2. **At the use.** Build a marked channel from
+   `guard.guarded_channel_class(cls, public_only=True, on_refused=…)`. It checks the address before every
+   call, so a name that moved to an internal address since the save is refused with
+   `SendResult(ok=False, error="destination_not_public")`, or `GatewayError` from `fetch_media`. For a
+   destination that is no channel, `await guard.marked_host_is_internal(block, port=587)`: `True` means "do
+   not connect".
+
+| Parameter | What it is | If you leave it out |
+| --- | --- | --- |
+| `own_urls` | readers of the addresses YOU are published on, ONE address each: what answers there is this same server. `""` is "there is no such address"; one that raises, or answers what names no host, refuses every destination until it is mended | an error: say `()` if there is none |
+| `resolver` | `async (host, port) -> [address, …]` | the lookup the connections themselves make |
+| `is_public` | `(address) -> bool`, the rule on one literal address | the public internet and nothing else |
+| `on_refused` | `(surface, state)`, told of each refusal | one `outbound_address_refused` WARNING, with no address |
+| `allow_unresolved` (of `marked_host_is_internal`) | `True`, and only `True`, leaves a name that gives no address to the client, which reports it; the rule then says nothing about that connection | it is refused, like everything that is not `PUBLIC` |
+
+What a replacement answers is believed, and what it fails to answer is a refusal: only `True` is public, a
+rule that raises has not said yes, an empty answer is no address, and an address of this machine is refused
+whatever the rule says.
+
+**The client you use must not undo it.** `url_destination` reads a URL with httpx's own parser and looks up
+the name httpx connects to, byte for byte, so fetch with httpx, with redirects off, and over
+`guard.public_transport()`. Give `host_destination` the host exactly as your client will be given it, final
+dot included; one with a space around it, or a name in brackets, is `invalid`. What each call is promised:
+
+| Call | Promise |
+| --- | --- |
+| whatever runs over `guard.public_transport()`, which includes the Cloud media download of a MARKED channel | the address being connected to is public |
+| the other calls of a marked channel | the address was public when it was asked about, right before the call |
+| a channel with no mark | nothing about its `base_url`: the operator answers for it. A Cloud media download is still refused when that address is found public and the second URL is not, and when the check could not tell |
+
+NAT64 and split DNS: an address in `64:ff9b::/96` is judged as the IPv4 one it carries. One in the
+local-use prefix `64:ff9b:1::/48` is refused, because where its IPv4 bits are is known only to whoever
+runs it; a network that needs it gives its own `is_public`.
