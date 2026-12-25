@@ -243,6 +243,16 @@ async def test_a_contact_called_while_the_line_is_being_announced(fails):
     assert (await rig.store.active_by_client("acme", "two")) and rig.statuses() == [H.FINISHED, ACTIVE]
 
 
+async def test_a_conversation_that_ended_while_its_notice_failed_promises_nothing():
+    rig = Rig()
+
+    async def slow(to, text):
+        await rig.store.finish("acme", (await rig.store.active_by_client("acme", "cli")).id)
+        raise REFUSED
+    outcome = await rig.start(send=slow, recent="r")
+    assert (outcome.refused, rig.said(), rig.statuses()) == ("agent_unreachable", [], [H.FINISHED])
+
+
 async def test_a_doubt_about_the_attendant_keeps_the_handoff():
     rig = Rig()
     rig.answers["Sable"] = LOST
@@ -518,8 +528,9 @@ async def test_a_conversation_nobody_announced_is_announced_by_what_the_attendan
     rig.answers["Sable"] = REFUSED
     assert (await rig.write("Sable", "hello", language=answering("eo"))).kind == "late"
     assert (await rig.store.active_by_id("acme", row.id)).announced_at is None
-    rig.answers = {}
+    rig.answers["Sable"] = S.UNKNOWN                                         # it may have arrived
     assert (await rig.write("Sable", "hello", language=answering("eo"))).kind == "late"
+    rig.answers = {}
     assert rig.said() == [("Sable", "eo:promoted|Cli")]
     rig.now += 1
     assert (await rig.write("Sable", "hello")).kind == "agent" and rig.said()[0] == ("cli", "hello")
@@ -754,6 +765,7 @@ async def test_a_notice_that_fails_does_not_stop_the_line():
                           ("three", "promoted_client")]
     assert rig.statuses() == [H.FINISHED, UNREACHABLE, ACTIVE, QUEUED]
     assert (await rig.expire()).called == 0 and rig.said() == []              # there is somebody with them
+    assert await rig.store.uncalled() == []
 
 
 async def test_one_contact_of_a_line_is_called_per_pass():
@@ -1021,6 +1033,88 @@ async def test_each_company_has_its_own_clock(caplog):
     rig.now += 1
     assert (await rig.expire(times_for=answering(RuntimeError(SECRET)))).changed == 1
     assert caplog.text.count("event=relay_hook_failed hook=times") == 2 and SECRET not in caplog.text
+
+
+class Companies:
+    """What each company answers: a language, a name for the agent, whether it is paused."""
+
+    OF = {"acme": ("en", "Nib", False), "globex": ("eo", "Quo", True), "initech": ("en", "Rue", False)}
+
+    def reader(self, place):
+        async def _read(tenant_id):
+            return self.OF[tenant_id][place]
+        return _read
+
+    def __init__(self):
+        self.given = dict(language_for=self.reader(0), assistant_name_for=self.reader(1),
+                          paused_for=self.reader(2))
+
+
+async def test_each_company_ends_in_its_own_words():
+    """One pass for all: the language, the name and the pause of one never speak for the others."""
+    rig = Rig()
+    for tenant in Companies.OF:
+        await rig.start(f"{tenant}-1", agent=f"{tenant}-a", tenant_id=tenant)
+    rig.now += 301
+    for tenant in ("acme", "globex"):
+        await rig.start(f"{tenant}-2", agent=f"{tenant}-a", tenant_id=tenant)
+    rig.said()
+    assert (await rig.expire(**Companies().given)).changed == 3
+    assert rig.said() == [
+        ("acme-a", "idle_agent|Acme-1"), ("acme-1", "idle_client|Nib"),
+        ("acme-a", "promoted|Acme-2"), ("acme-2", "promoted_client"),
+        ("globex-a", "eo:idle_agent|Globex-1"), ("globex-1", "eo:finished_client_paused"),
+        ("globex-a", "eo:promoted|Globex-2"), ("globex-2", "eo:promoted_client"),
+        ("initech-a", "idle_agent|Initech-1"), ("initech-1", "idle_client|Rue")]
+
+
+async def test_each_company_lets_a_contact_go_in_its_own_words():
+    """The same for a contact in line, and for one whose attendant could not be told."""
+    for refused in (False, True):
+        rig = Rig()
+        for tenant in Companies.OF:
+            await rig.start(f"{tenant}-1", agent=f"{tenant}-a", tenant_id=tenant)
+            await rig.start(f"{tenant}-2", agent=f"{tenant}-a", tenant_id=tenant)
+            if refused:
+                rig.answers[f"{tenant}-a"] = {"promoted": REFUSED, "eo:promoted": REFUSED}
+        rig.now += 601
+        rig.said()
+        clocks = dict(queue_ttl_s=None) if refused else dict(idle_ttl_s=None)
+        await rig.expire(**Companies().given, **clocks)
+        assert [(to, t) for to, t in rig.said() if to.endswith("-2")] == [
+            ("acme-2", "queue_expired_client|Nib"), ("globex-2", "eo:queue_expired_client_paused"),
+            ("initech-2", "queue_expired_client|Rue")]
+
+
+async def test_each_company_is_reminded_in_its_own_language():
+    rig = Rig()
+    for tenant in ("acme", "globex"):
+        await rig.start(f"{tenant}-1", agent=f"{tenant}-a", tenant_id=tenant)
+    rig.said()
+    rig.now += 500
+    assert (await rig.remind(language_for=Companies().given["language_for"])).changed == 2
+    assert rig.said() == [("acme-a", "reminder|Acme-1"), ("globex-a", "eo:reminder|Globex-1")]
+
+
+@pytest.mark.parametrize("paused", [True, False])
+async def test_the_word_that_ends_knows_whether_anybody_answers_next(paused):
+    """What the host says of the pause and of the name goes along, to the ending and to the next in line."""
+    rig = Rig()
+    await rig.start()
+    await rig.start("two")
+    rig.answers["Sable"] = {"promoted": REFUSED}
+    rig.said()
+    kept = []
+
+    async def keep(row):
+        kept.append(row.client_id)
+    await rig.write("Sable", "finish", paused=answering(paused), assistant_name=answering("Nib"), on_finish=keep)
+    said = rig.said()
+    assert [t for to, t in said if to == "cli"] == [
+        "finished_client_paused" if paused else "finished_client|Nib"]
+    assert [t for to, t in said if to == "two"] == [
+        "queue_expired_client_paused" if paused else "queue_expired_client|Nib"]
+    assert kept == ["cli"]
 
 
 async def test_a_clock_is_a_number_above_zero_or_none():
