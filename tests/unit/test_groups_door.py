@@ -210,6 +210,12 @@ def test_an_entry_that_is_a_named_tuple_is_read_by_its_field():
     assert is_admin_class("GUIDE", entry("Guide", True), admin_personas=()) is True
 
 
+def test_an_object_that_also_has_keys_is_read_by_its_attribute():
+    for keys in ((), ("admin_only",), lambda: ["admin_only"]):
+        assert is_admin_class("GUIDE", SimpleNamespace(admin_only=False, keys=keys), admin_personas=()) is False
+        assert is_admin_class("GUIDE", SimpleNamespace(admin_only=True, keys=keys), admin_personas=()) is True
+
+
 # ── the door ──────────────────────────────────────────────────────────────────────────────────
 
 async def test_the_door_is_open_for_an_open_room_of_the_tenant_alone():

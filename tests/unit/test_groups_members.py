@@ -385,6 +385,18 @@ async def test_a_blocked_contact_that_is_found_is_linked_and_stays_blocked():
     assert blocked.extra == {"is_enabled": False, mem.IMPORTED_ROOMS_KEY: [ROOM]}
 
 
+async def test_a_contact_this_import_found_is_not_created_under_the_other_spelling_of_its_number():
+    async def _to_the_letter(tenant_id, _channel, sender):
+        return next((p for p in directory.people.values() if p.user_id == sender), None)
+    lee = Person("Lee", role="owner", user_id=num(2))
+    directory = Directory(lee)
+    twice = Room(BOT, ("2@lid", num(2)), ("6@lid", num(2) + HOST))
+    report = await import_members(twice, T, GROUP, directory, resolve=_to_the_letter, person_key=key,
+                                  register_over_a_contact=True, **CREATE)
+    assert (report.linked, report.registered, report.not_registered) == (1, 0, 1)
+    assert directory.people == {num(2): lee} and lee.role == "owner"
+
+
 async def test_one_number_listed_in_two_spellings_is_one_contact_and_no_key_is_nobodys():
     twice = Room(BOT, STRANGER, ("6@lid", "+" + num(2)), ("2@lid", num(4)))
     for over in (False, True):
