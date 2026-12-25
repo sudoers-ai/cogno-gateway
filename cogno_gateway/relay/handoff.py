@@ -140,6 +140,14 @@ def _blank(value: Any) -> bool:
     return not isinstance(value, str) or not value.strip()
 
 
+def _nobody(*ids: Any) -> bool:
+    """Is one of these ids missing? One that is there is text: a number matches no row, and would read as somebody
+    who is in no handoff."""
+    if not all(i is None or isinstance(i, str) for i in ids):
+        raise ValueError("an id is text")
+    return any(_blank(i) for i in ids)
+
+
 # ── what the host chose ──────────────────────────────────────────────────────────────────────────
 def chosen_id(settings: Any, key: str) -> str:
     """The id a company picked under ``key`` of its settings (who receives its contacts, which room), or
@@ -818,8 +826,8 @@ class HumanRelay:
     # ── while it lasts ───────────────────────────────────────────────────────────────────────────
     async def in_handoff(self, tenant_id: str, sender_id: str) -> bool:
         """Is this person in a handoff now, attending, attended or in line? Only reads, and raises what the
-        store raises."""
-        if _blank(tenant_id) or _blank(sender_id):
+        store raises, and ``ValueError`` for an id that is no text."""
+        if _nobody(tenant_id, sender_id):
             return False
         # The line first: a row leaves it for a conversation, never the other way, so a contact who is
         # called between two of these readings is seen by the second.
@@ -834,7 +842,7 @@ class HumanRelay:
                     history: "Optional[Callable[[str, str, int], Awaitable[list[tuple[str, str]]]]]" = None,
                     paused: "Optional[Callable[[], Awaitable[bool]]]" = None) -> RelayOutcome:
         """Carry one message, when ``sender_id`` is in a handoff. A false outcome says they are not, and the
-        host runs its turn.
+        host runs its turn. Ids are text: any other type is a ``ValueError``, and not an outcome.
 
         ``received_at`` is when the message ARRIVED, in seconds of this relay's clock: the host stamps it
         when the channel hands the message over, before anything is made of it (a recording to a text, a
@@ -849,7 +857,7 @@ class HumanRelay:
         does not count as activity: it is how an automatic reply of their phone looks, and it would keep a
         dead conversation open. A message the channel certainly did not take is kept out of that comparison,
         so writing it again sends it."""
-        if _blank(tenant_id) or _blank(sender_id):
+        if _nobody(tenant_id, sender_id):
             return RelayOutcome(False)
         text = text or ""
         arrived = _moment(received_at)

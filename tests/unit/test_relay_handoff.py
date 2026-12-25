@@ -331,6 +331,24 @@ async def test_a_blank_company_is_nobodys_even_when_a_row_says_so():
     assert not await rig.write("cli", "x", tenant_id="") and rig.sent == []
 
 
+@pytest.mark.parametrize("bad", [5550100, 5550100.0, b"cli", ("cli",), 0])
+async def test_an_id_that_is_no_text_is_refused_and_never_read_as_somebody_with_nobody(bad):
+    """It matches no row, and the host would run a turn over the person who attends them."""
+    rig = Rig()
+    await rig.start(str(bad))
+    rig.said()
+    for ids in (dict(sender_id=bad), dict(sender_id="cli", tenant_id=bad)):
+        given = {**dict(tenant_id="acme"), **ids}
+        with pytest.raises(ValueError, match="^an id is text$"):
+            await rig.relay_of.relay(text="hi", received_at=rig.now, send=rig.send, **given)
+        with pytest.raises(ValueError, match="^an id is text$"):
+            await rig.relay_of.in_handoff(**given)
+    assert rig.said() == []
+    assert (await rig.write(str(bad), "hi")).kind == "client"             # the same id, as text
+    for nobody in (None, "", " "):
+        assert not await rig.write(nobody, "hi") and not await rig.relay_of.in_handoff("acme", nobody)
+
+
 async def test_the_attendant_is_told_sent_only_about_what_was():
     for answer, told in ((S.UNKNOWN, False), (None, False), (S.SENT, True)):
         rig = Rig()

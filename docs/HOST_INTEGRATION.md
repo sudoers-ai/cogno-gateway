@@ -939,6 +939,8 @@ What keeps a message from the wrong person is this, and all of it is the host's:
   notifier. `None` and a bare `False` are doubts, and **a conversation begins only with a notice the channel
   accepted**: with a sender that answers nothing none ever begins, and each ends after five minutes.
   `RelayOptions(confirm_in_doubt=True)` reads a doubt as accepted, and then a message may reach the next contact.
+- **Ids are text**, in every call and in the store. `relay` and `in_handoff` raise `ValueError` for a number: it
+  would match no row, and the agent would answer somebody who is with a person.
 - **Read the whole outcome, not only whether it is true.** `late` is true, because no turn runs, and its
   `delivery` is `NOT_SENT`: the attendant has to be told that it went nowhere. A function around the relay that
   returns a `bool` loses that. If `relay` raises, never send the message again: it may have gone.
