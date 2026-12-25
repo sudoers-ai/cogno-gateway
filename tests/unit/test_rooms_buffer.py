@@ -482,17 +482,13 @@ async def test_a_purge_that_fails_is_never_a_smaller_number():
             await purge
 
 
-async def test_a_purge_with_raw_ids_answers_zero_for_nobody(world):
-    buf = world(keys=dict(raw_ids=True)).buf
-    for tenant in ("acme", ""):
-        await buf.append(tenant, "telegram", "", member("m", ""))
-        for _ in range(LIMITS.offtopic_hits):
-            await buf.note_offtopic(tenant, "telegram", "", "")
-    assert await buf.purge_author("acme", "") == 0 == await buf.purge_author("", "")
-    assert await buf.purge_room("acme", "") == 0 == await buf.purge_tenant("")
-    for tenant in ("acme", ""):
-        assert len(await buf.recent(tenant, "telegram", "")) == 1
-        assert await buf.is_muted(tenant, "telegram", "", "")
+@pytest.mark.parametrize("room", ["1", "11", "1:1", "id:1"])
+async def test_purging_a_room_leaves_the_rooms_whose_id_begins_or_ends_like_it(world, room):
+    buf, rooms = world().buf, ["1", "11", "21", "12", "1:1", "id:1", "1:id:1", "-1", "telegram:1"]
+    for r in rooms:
+        await buf.append("acme", "telegram", r, member("m", "ana"))
+    assert await buf.purge_room("acme", room) == 1
+    assert [r for r in rooms if not await buf.recent("acme", "telegram", r)] == [room]
 
 
 async def test_a_purge_deletes_one_key_at_a_time():

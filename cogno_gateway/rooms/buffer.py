@@ -431,8 +431,6 @@ class InMemoryRoomBuffer:
         return gone
 
     async def purge_author(self, tenant_id: str, author_id: str) -> int:
-        if self._keys.names_nobody(author_id):
-            return 0
         scans = self._keys.person_scans(tenant_id, author_id)
         author_id = str(author_id)                 # a line keeps the id as text
         self._now()
@@ -451,13 +449,9 @@ class InMemoryRoomBuffer:
         return gone
 
     async def purge_room(self, tenant_id: str, room: str) -> int:
-        if self._keys.names_nobody(room):
-            return 0
         return self._drop(self._keys.room_scans(tenant_id, room))
 
     async def purge_tenant(self, tenant_id: str) -> int:
-        if self._keys.names_nobody(tenant_id):
-            return 0
         scans = self._keys.tenant_scans(tenant_id)
         for claim in [c for c in self._claims if scans[0].owns(c[0])]:
             del self._claims[claim]
@@ -633,8 +627,6 @@ class RedisRoomBuffer:
         The claims stay: they hold no text, and they keep a redelivery of a purged message from coming
         back. An id whose bot line had ALREADY left the list is not found here (the memory keeps nobody's
         name beside an id): it stays until its own TTL, the room's purge or the tenant's."""
-        if self._keys.names_nobody(author_id):
-            return 0
         scans = self._keys.person_scans(tenant_id, author_id)
         gone = 0
         async for key in self._owned(self._keys.tenant_scans(tenant_id)[0]):
@@ -645,13 +637,9 @@ class RedisRoomBuffer:
         return gone
 
     async def purge_room(self, tenant_id: str, room: str) -> int:
-        if self._keys.names_nobody(room):
-            return 0
         return await self._drop(tenant_id, self._keys.room_scans(tenant_id, room))
 
     async def purge_tenant(self, tenant_id: str) -> int:
-        if self._keys.names_nobody(tenant_id):
-            return 0
         return await self._drop(tenant_id, self._keys.tenant_scans(tenant_id))
 
 

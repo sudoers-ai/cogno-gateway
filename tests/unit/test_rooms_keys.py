@@ -20,7 +20,7 @@ from cogno_gateway.rooms.keys import (
 from tests.unit.rooms_fakes import LIMITS, digits_only, member, room_keys
 
 #: Ids chosen to look like each other once they are joined.
-CROOKED = ["a", "a:b", "b", "a%3Ab", "b:c", "%", "*", "a*", "?", "[a]", "a\\", "id", "a:id:b", "A", " a"]
+CROOKED = ["1", "11", "a", "a:b", "b", "a%3Ab", "b:c", "%", "*", "a*", "?", "[a]", "a\\", "id", "a:id:b", "A", " a"]
 
 
 def test_what_each_key_spells():
@@ -60,6 +60,22 @@ def test_two_different_members_never_share_a_key():
         assert len({build(t, "x", r, p) for t, r, p in cells}) == len(cells)
     assert len({keys.slot("riddle", t, "x", r, p) for t, r, p in cells}) == len(cells)
     assert len({keys.dm_mute(t, "x", p) for t, _r, p in cells}) == len(CROOKED) ** 2
+
+
+def test_no_two_of_eight_thousand_rooms_share_a_key_whatever_their_ids_hold():
+    """Every id of one or two of the characters a key is made of, in the place of the tenant, of the channel
+    and of the room. Joined as they come, hundreds of them are one key, also between tenants."""
+    ids = ["".join(chars) for n in (1, 2) for chars in itertools.product("1:%*", repeat=n)]
+    keys, plain, spelled, shared = room_keys(), {}, set(), 0
+    for cell in itertools.product(ids, ids, ids):
+        spelled.add(keys.lines(*cell))
+        shared += plain.setdefault(":".join(cell), cell)[0] != cell[0]
+    assert len(spelled) == len(ids) ** 3 == 8000 and shared > 100
+
+
+def test_there_is_one_way_to_spell_a_key():
+    with pytest.raises(TypeError):
+        room_keys(raw_ids=True)
 
 
 @pytest.mark.parametrize("blank", ["", "   ", None, True, b"a", 1.5, ["a"], int("9" * 4000, 16)],
@@ -228,40 +244,3 @@ def test_a_key_that_does_not_have_its_familys_shape_is_nobodys():
 def test_a_scan_never_shows_an_id_when_it_is_printed():
     shown = repr(room_keys().person_scans("tenant-w", "user-w"))
     assert "user-w" not in shown and "tenant-w" not in shown
-
-
-# ── ids joined as they come: only by name, and only by the literal True ───────────────────────────
-
-def test_raw_ids_join_everything_as_it_came():
-    keys = room_keys(raw_ids=True)
-    assert keys.lines("a:b", "X", "") == "room:a:b:x:"
-    assert keys.lines("acme", None, "r") == "room:acme::r"
-    assert keys.lines("a", "x", "b:r") == keys.lines("a:x", "b", "r")        # why it is not the default
-    assert keys.names_nobody("") and not keys.names_nobody("acme")
-    assert not room_keys().names_nobody("")
-
-
-@pytest.mark.parametrize("not_true", [1, "true", "yes", None, 0, ""], ids=lambda v: repr(v))
-def test_only_the_literal_true_joins_them_raw(not_true):
-    assert room_keys(raw_ids=not_true).lines("a:b", "x", "r") == "room:a%3Ab:x:r"
-
-
-def test_a_raw_scan_still_reads_its_pattern_literally():
-    keys = room_keys(raw_ids=True)
-    (lines, *_rest) = keys.tenant_scans("ac*")
-    assert lines.pattern == "room:ac\\*:*"
-    assert lines.owns("room:ac*:x:r") and not lines.owns("room:acme:x:r")
-    room = keys.room_scans("acme", "r")
-    assert _owned(room, "room:acme:x:r") and _owned(room, "room_mute:acme:x:r:p")
-    assert not _owned(room, "room:acme:x:other:id:r")
-    assert not _owned(room, "room_mute:acme:x:other:p")
-    assert _owned(keys.person_scans("acme", "p"), "dm_mute:acme:x:p")
-    # An id with the separator in it is found as it was written.
-    assert _owned(keys.person_scans("acme", "a:b"), "room_mute:acme:x:r:a:b")
-    assert _owned(keys.room_scans("acme", "a:b"), "room:acme:x:a:b")
-    assert _owned(keys.room_scans("acme", "a:b"), "room_mute:acme:x:a:b:p")
-    # What looks like a claim inside a room's id hides the lines from the search, and only the lines.
-    assert _owned(keys.room_scans("acme", "a:id:b"), "room_botids:acme:x:a:id:b")
-    assert not _owned(keys.room_scans("acme", "a:id:b"), "room:acme:x:a:id:b")
-    assert keys.is_lines_key("acme", "room:acme:x:r")
-    assert not keys.is_lines_key("acme", "room:acme:x:r:id:1")

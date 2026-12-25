@@ -11,7 +11,10 @@ id is therefore written with ``:``, ``%`` and the characters a Redis pattern rea
 percent-encoded: ``a:b`` is ``a%3Ab``. The encoding is reversible, so two different ids are two
 different segments, and an id without any of those characters is written exactly as it is. An id that is
 missing or blank is refused with :class:`RoomKeyError`, because every caller that lost its id would
-otherwise share one key.
+otherwise share one key. There is no other way to spell a key, and no option that turns this off.
+
+**Nothing is migrated.** A store that already holds keys spelled another way keeps them: a key this module
+does not spell is never read or written here, and it leaves by its own TTL.
 
 **A purge checks each key before it deletes it.** :class:`KeyScan` gives the pattern to ask Redis with
 AND the exact test: the pattern only narrows the search, :meth:`KeyScan.owns` decides.
@@ -108,7 +111,6 @@ class KeyScan:
     pattern: str
     head: str
     shape: str
-    raw: bool
     room: "Optional[str]" = None
     person: "Optional[str]" = None
 
@@ -119,8 +121,6 @@ class KeyScan:
         rest = key[len(self.head):]
         if self.room is None and self.person is None:
             return True
-        if self.raw:
-            return self._owns_raw(rest)
         parts = rest.split(":")
         if self.person is not None:
             if self.shape == ROOM_PERSON:
@@ -129,15 +129,6 @@ class KeyScan:
         if self.shape == ROOM_PERSON:
             return len(parts) == 3 and parts[1] == self.room
         return len(parts) == 2 and parts[1] == self.room
-
-    def _owns_raw(self, rest: str) -> bool:
-        if self.person is not None:
-            return rest.endswith(f":{self.person}")
-        if self.shape == ROOM_PERSON:
-            return f":{self.room}:" in rest
-        if self.shape == _LINES and f":{_CLAIM}:" in rest:
-            return False
-        return rest.endswith(f":{self.room}")
 
 
 class RoomKeys:
@@ -152,20 +143,13 @@ class RoomKeys:
     * ``slots`` — the names of the one-shot values the buffer keeps per member
       (:meth:`~cogno_gateway.rooms.buffer.RoomBuffer.put_slot`); one that is not declared is refused;
     * ``canonical_person`` — the host's canonical spelling of a person's id; needed as soon as one
-      family declares ``canonical_person``.
-
-    ``raw_ids=True`` joins the ids exactly as they come and accepts a blank one. It is NOT SAFE: an id
-    that carries ``:`` can then name another room's or another tenant's key, and every caller without
-    an id shares one. It exists for a deployment whose stored keys were written that way, and only
-    where the host already proves that no id carries a separator."""
+      family declares ``canonical_person``."""
 
     def __init__(self, *, room_prefix: str, private_prefix: str, families: "Iterable[KeyFamily]",
                  slots: "Iterable[str]" = (),
-                 canonical_person: "Optional[Callable[[str], str]]" = None,
-                 raw_ids: bool = False) -> None:
+                 canonical_person: "Optional[Callable[[str], str]]" = None) -> None:
         self._room = _check_prefix(room_prefix)
         self._private = _check_prefix(private_prefix)
-        self._raw = raw_ids is True
         if isinstance(slots, str):
             raise ValueError("slots must be a collection of names, not one string")
         self._slots = tuple(slots)
@@ -208,8 +192,6 @@ class RoomKeys:
 
     # ── the ids ──────────────────────────────────────────────────────────────────────────────────
     def _segment(self, value: Any, what: str) -> str:
-        if self._raw:
-            return f"{value}"
         if isinstance(value, int) and not isinstance(value, bool):
             try:
                 value = str(value)
@@ -287,7 +269,7 @@ class RoomKeys:
               room: "Optional[str]" = None, person: "Optional[str]" = None) -> KeyScan:
         head = self._head(prefix, tenant_id)
         return KeyScan(pattern=head.translate(_GLOB_ESCAPE) + tail, head=head, shape=shape,
-                       raw=self._raw, room=room, person=person)
+                       room=room, person=person)
 
     def tenant_scans(self, tenant_id: str) -> "list[KeyScan]":
         """Every key of the tenant, in every family; the lines' (with their claims) first."""
@@ -299,8 +281,7 @@ class RoomKeys:
         head = self._head(self._lines_prefix, tenant_id)
         if not key.startswith(head):
             return False
-        rest = key[len(head):]
-        return f":{_CLAIM}:" not in rest if self._raw else rest.count(":") == 1
+        return key[len(head):].count(":") == 1
 
     def room_scans(self, tenant_id: str, room: str) -> "list[KeyScan]":
         """One room's keys, on every channel; the lines' first. The claims are not in it (they hold no
@@ -333,11 +314,6 @@ class RoomKeys:
                 out.append(self._scan(f.prefix, f.shape, tenant_id,
                                       f"*:{form.translate(_GLOB_ESCAPE)}", person=form))
         return out
-
-    def names_nobody(self, *ids: Any) -> bool:
-        """With ``raw_ids`` only: one of the ids is blank, so there is nothing to purge. Otherwise a
-        blank id is refused where the key is built, and this is always ``False``."""
-        return self._raw and any(not i for i in ids)
 
 
 def _check_prefix(prefix: Any) -> str:
