@@ -5,7 +5,8 @@ The relay decides WHEN something is said and to whom; what is said is the host's
 people speak. :class:`Wording` takes one function, ``text(key, lang, **fields)``, and checks at
 construction that it has a sentence for every key of :data:`TEXT_FIELDS`, so a missing one is found when
 the process starts and not in the middle of a conversation. :func:`english_texts` is a plain set, in
-English, to start from or to test with.
+English, to start from or to test with. What it tells a contact about a person is what the relay did (they
+were told) and never what that person will do: nobody here knows whether they will answer, or when.
 """
 
 from __future__ import annotations
@@ -49,13 +50,14 @@ TEXT_FIELDS: "dict[str, tuple[str, ...]]" = {
 _ENGLISH: "dict[str, str]" = {
     "opening": ("{client} wants to talk to a person.\nWhat you write here now goes to {client}.\n"
                 "When you are done, write: finish"),
-    "opening_client": "I am passing you to a person, who will answer you here.",
+    "opening_client": "I let a person know that you want to talk. What you write here now goes to them.",
     "queued_agent": "{client} is waiting for you (in line: {n}). Write \"finish\" to call the next one.",
-    "queued_client": "Everybody is busy at the moment. You are in line, and somebody will answer you here.",
+    "queued_client": ("Everybody is busy at the moment. I let a person know that you are waiting, and what you "
+                      "write here is kept for them."),
     "recent_header": "What was said before:\n{recent}",
     "promoted": ("Next in line: {client}.\nWhat you write here now goes to {client}.\n"
                  "When you are done, write: finish"),
-    "promoted_client": "A person is with you now.",
+    "promoted_client": "It is your turn. I let a person know, and what you write here now goes to them.",
     "client_line": "{client}: {text}",
     "first_relayed": "Sent to {client}. Write \"finish\" when you are done.",
     "reminder": "You are still talking to {client}. Write \"finish\" if you are done.",

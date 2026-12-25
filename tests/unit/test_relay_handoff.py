@@ -1273,6 +1273,16 @@ def test_every_sentence_is_there_before_the_first_conversation():
         Wording(english_texts, "pt")
 
 
+def test_no_sentence_promises_that_a_person_will_answer():
+    english = Wording(english_texts)
+    for key in ("opening_client", "queued_client", "promoted_client", "queue_expired_client",
+                "queue_expired_client_paused", "finished_client_paused"):
+        said = english.say(key, "en", assistant="Nib")
+        assert "will" not in said.split() and "answer you here" not in said and "is with you" not in said
+    for key in ("opening_client", "queued_client", "promoted_client"):
+        assert "I let a person know" in english.say(key, "en")
+
+
 @pytest.mark.parametrize("answer, line", [
     (S.UNKNOWN, "to=client state=unknown error=none"), (S.NOT_SENT, "to=client state=not_sent error=none"),
     (LOST, "to=client state=unknown error=ReadTimeout"), (None, ""), (S.SENT, ""), (S.REHEARSED, "")], ids=str)
