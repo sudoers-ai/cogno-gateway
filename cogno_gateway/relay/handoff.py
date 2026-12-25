@@ -394,6 +394,11 @@ class HandoffStore(Protocol):
         """The company's active and queued rows, the oldest first."""
         ...
 
+    async def uncalled(self) -> "list[Handoff]":
+        """Of EVERY company, the first in line of each attendant who has no active conversation: it is their
+        turn, and nobody called them."""
+        ...
+
     async def promote(self, tenant_id: str, handoff_id: str) -> "Optional[list[str]]":
         """``queued`` → ``active``, only while neither the client nor the attendant has an active one.
         Answers the messages kept for that row while it was in line, the oldest first, for the caller to
@@ -505,6 +510,13 @@ class InMemoryHandoffStore:
     async def open_for_tenant(self, tenant_id: str) -> "list[Handoff]":
         return sorted(self._open(tenant_id), key=lambda h: h.created_at)
 
+    async def uncalled(self) -> "list[Handoff]":
+        first: "dict[tuple[str, str], Handoff]" = {}
+        for h in sorted(self._by_id.values(), key=lambda h: h.created_at):
+            if h.status == QUEUED and not self._where(h.tenant_id, ACTIVE, agent_id=h.agent_id):
+                first.setdefault((h.tenant_id, h.agent_id), h)
+        return list(first.values())
+
     async def promote(self, tenant_id: str, handoff_id: str) -> "Optional[list[str]]":
         row = self._own(tenant_id, handoff_id)
         if (row is None or row.status != QUEUED
@@ -591,7 +603,8 @@ START_REFUSALS = OPEN_REFUSALS | {"role", "disabled", "nobody_to_attend", "agent
 @dataclass(frozen=True)
 class StartOutcome:
     """``handoff`` is the row that was opened, or ``None`` and ``refused`` says why
-    (:data:`START_REFUSALS`). ``agent`` and ``client`` are what became of the notice to each."""
+    (:data:`START_REFUSALS`). ``agent`` and ``client`` are what became of the notice to each; the client's is
+    ``UNKNOWN`` when they were called out of the line before it was sent, and heard that instead."""
 
     handoff: Optional[Handoff] = None
     refused: str = ""
@@ -635,10 +648,12 @@ class FinishOutcome:
 
 @dataclass(frozen=True)
 class SweepOutcome:
-    """How many rows a pass changed, and how many of the messages it had to send certainly did not go."""
+    """How many rows a pass ended or reminded, how many of the messages it had to send certainly did not go,
+    and how many contacts it called because nobody had when their turn came."""
 
     changed: int = 0
     not_sent: int = 0
+    called: int = 0
 
 
 @dataclass(frozen=True)
@@ -716,13 +731,18 @@ class HumanRelay:
             told = await self._say(send, agent_id, "queued_agent", lang, client=client_label, n=waiting)
         else:
             told = await self._say(send, agent_id, "opening", lang, client=client_label)
-        if told is DeliveryState.NOT_SENT:
-            await self.store.finish(tenant_id, row.id, status=UNREACHABLE)
+        # From the state it was opened in: the attendant may have been told of a contact in line by the
+        # notice that calls them, while this one was failing.
+        if told is DeliveryState.NOT_SENT and (
+                await self.store.finish(tenant_id, row.id, status=UNREACHABLE, was=row.status)
+                or row.status == ACTIVE):
             return StartOutcome(refused="agent_unreachable")
         if row.status == ACTIVE:
             row = await self._announced(row)
         if recent:
             await self._say(send, agent_id, "recent_header", lang, courtesy=True, recent=recent)
+        if row.status == QUEUED and await self.store.queued_by_client(tenant_id, client_id) is None:
+            return StartOutcome(row, agent=told, client=DeliveryState.UNKNOWN)
         key = "queued_client" if row.status == QUEUED else "opening_client"
         return StartOutcome(row, agent=told, client=await self._say(send, client_id, key, lang))
 
@@ -924,7 +944,8 @@ class HumanRelay:
         """End an active handoff: the attendant's word and a button of a panel both come here.
 
         Whoever ends it announces it, once: ``on_finish`` (the host keeps what was said), the attendant, the
-        contact, and then the next in line is called, unless ``promote=False``. ``paused`` says that nobody
+        contact, and then the next in line is called, unless ``promote=False``, which leaves them to the next
+        pass of :meth:`expire`. ``paused`` says that nobody
         answers after the attendant, and the contact is then promised nothing; that it could not be asked
         reads the same."""
         if not await self.store.finish(row.tenant_id, row.id):
@@ -950,7 +971,8 @@ class HumanRelay:
 
         When the notice certainly did not reach the attendant, the conversation is closed and the contact is
         told that nobody could attend them: an attendant who does not know it is open would write to the
-        contact without meaning to. The rest of the line stays where it is."""
+        contact without meaning to. The rest of the line keeps its place, and the next pass of
+        :meth:`expire` calls the one who is first in it now."""
         for row in await self.store.queued_for_agent(tenant_id, agent_id):
             lines = await self.store.promote(tenant_id, row.id)
             if lines is None:
@@ -978,7 +1000,9 @@ class HumanRelay:
                      paused_for: "Optional[Callable[[str], Awaitable[bool]]]" = None,
                      times_for: "Optional[Callable[[str], Awaitable[tuple[int, int]]]]" = None
                      ) -> SweepOutcome:
-        """End what waited too long, in every company, and call the next in line.
+        """End what waited too long, in every company, and call the next in line, whether it is an ending of
+        this pass that made it their turn or an earlier one after which nobody was called (the notice did not
+        go, the process died). One contact of a line is called per pass.
 
         A contact in line for ``queue_ttl_s`` goes back to the agent. A conversation nobody touched for its
         company's own time (``times_for``, the ``(reminder, idle)`` minutes), or for ``idle_ttl_s`` without
@@ -991,7 +1015,14 @@ class HumanRelay:
         t = self._now(now)
         queue_ttl_s, idle_ttl_s = _ttl(queue_ttl_s), _ttl(idle_ttl_s)
         fetch = idle_ttl_s if times_for is None else self.times.idle_min * 60
-        changed = not_sent = 0
+        changed = not_sent = called = 0
+        answered: "set[tuple[str, str]]" = set()             # the lines this pass already called somebody from
+
+        async def _call_next(row: Handoff, send: Sender, lang: str) -> Optional[Handoff]:
+            answered.add((row.tenant_id, row.agent_id))
+            return await self.promote_next(tenant_id=row.tenant_id, agent_id=row.agent_id, send=send, lang=lang,
+                                           assistant_name=_of(assistant_name_for, row.tenant_id),
+                                           paused=_of(paused_for, row.tenant_id))
         for row in await self.store.stale(now=t, queue_ttl_s=queue_ttl_s, idle_ttl_s=fetch):
             in_line = row.status == QUEUED
             if not in_line and times_for is not None:
@@ -1019,11 +1050,17 @@ class HumanRelay:
                 states = [await self._say(send, row.agent_id, "idle_agent", lang, client=row.client_label),
                           await self._goodbye(send, row, "idle_client", "finished_client_paused", lang, name,
                                               gone)]
-                await self.promote_next(tenant_id=row.tenant_id, agent_id=row.agent_id, send=send, lang=lang,
-                                        assistant_name=_of(assistant_name_for, row.tenant_id),
-                                        paused=_of(paused_for, row.tenant_id))
+                await _call_next(row, send, lang)
             not_sent += states.count(DeliveryState.NOT_SENT)
-        return SweepOutcome(changed, not_sent)
+        for row in await self.store.uncalled():
+            if (row.tenant_id, row.agent_id) in answered:
+                continue
+            send = await self._sender(send_for, row.tenant_id)
+            if send is None:
+                continue
+            lang = await self.wording.language(_of(language_for, row.tenant_id))
+            called += await _call_next(row, send, lang) is not None
+        return SweepOutcome(changed, not_sent, called)
 
     async def remind(self, *, send_for: "Callable[[str], Awaitable[Optional[Sender]]]",
                      now: "Optional[float]" = None, remind_after_s: "Optional[float]" = None,

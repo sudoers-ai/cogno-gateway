@@ -210,6 +210,24 @@ async def test_an_attendant_nobody_could_reach_opens_nothing():
         assert not await rig.write("cli", "hello")                     # the agent answers them again
 
 
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_contact_called_while_the_line_is_being_announced(fails):
+    rig = Rig()
+    row = (await rig.start()).handoff
+
+    async def slow(to, text):
+        if text.startswith("queued_agent|"):
+            await rig.relay_of.finish(row, send=rig.send)
+            if fails:
+                raise REFUSED
+        return await rig.send(to, text)
+    rig.said()
+    outcome = await rig.start("two", send=slow, recent="r")
+    assert outcome and (outcome.agent, outcome.client) == (S.NOT_SENT if fails else S.SENT, S.UNKNOWN)
+    assert [t for to, t in rig.said() if to == "two"] == ["promoted_client"]          # and not "in line" after it
+    assert (await rig.store.active_by_client("acme", "two")) and rig.statuses() == [H.FINISHED, ACTIVE]
+
+
 async def test_a_doubt_about_the_attendant_keeps_the_handoff():
     rig = Rig()
     rig.answers["Sable"] = LOST
@@ -701,6 +719,69 @@ async def test_nobody_is_told_a_person_is_there_when_none_could_be_reached():
         outcome = await rig.relay_of.finish(row, send=rig.send, paused=paused, lang=lang)
         assert outcome.promoted is None and rig.said()[2:] == [("two", said)]
         assert rig.statuses() == [H.FINISHED, UNREACHABLE, QUEUED]
+
+
+async def test_a_notice_that_fails_does_not_stop_the_line():
+    """The attendant could not be reached when the second contact's turn came. The third is not forgotten."""
+    rig = Rig()
+    row = (await rig.start()).handoff
+    for waiting in ("two", "three", "four"):
+        rig.now += 1
+        await rig.start(waiting)
+    await rig.write("three", "a")
+    rig.answers["Sable"] = {"promoted": REFUSED}
+    await rig.relay_of.finish(row, send=rig.send)
+    rig.answers = {}
+    rig.said()
+    outcomes = await asyncio.gather(rig.expire(), rig.expire(), rig.expire())
+    assert sorted((o.changed, o.called) for o in outcomes) == [(0, 0), (0, 0), (0, 1)]
+    assert rig.said() == [("Sable", "promoted|Three"), ("Sable", "client_line|Three|a"),
+                          ("three", "promoted_client")]
+    assert rig.statuses() == [H.FINISHED, UNREACHABLE, ACTIVE, QUEUED]
+    assert (await rig.expire()).called == 0 and rig.said() == []              # there is somebody with them
+
+
+async def test_one_contact_of_a_line_is_called_per_pass():
+    rig = Rig()
+    await rig.start()
+    for waiting in ("two", "three"):
+        await rig.start(waiting)
+    rig.answers["Sable"] = {"promoted": REFUSED}
+    rig.now += 301
+    rig.said()
+    assert (await rig.expire()).called == 0 and rig.statuses() == [H.EXPIRED_IDLE, UNREACHABLE, QUEUED]
+    assert (await rig.expire()).called == 0 and rig.statuses() == [H.EXPIRED_IDLE, UNREACHABLE, UNREACHABLE]
+    assert [to for to, text in rig.said() if "queue_expired" in text] == ["two", "three"]
+
+
+async def test_whoever_is_left_in_line_is_called_as_their_own_company_says(caplog):
+    async def send_for(tenant_id):
+        if tenant_id == "bad":
+            raise RuntimeError(SECRET)
+        return None if tenant_id == "none" else rig.send
+    rig = Rig()
+    for tenant in ("bad", "none", "acme", "globex"):
+        row = (await rig.start(tenant_id=tenant)).handoff
+        await rig.start("two", tenant_id=tenant)
+        await rig.relay_of.finish(row, send=rig.send, promote=False)
+    rig.answers["Sable"] = {"eo:promoted": REFUSED}
+    rig.said()
+
+    async def language_for(tenant_id):
+        return {"acme": "eo"}.get(tenant_id, "en")
+
+    async def name_for(tenant_id):
+        return {"acme": "Nib"}[tenant_id]
+
+    async def paused_for(tenant_id):
+        return {"acme": False}[tenant_id]
+    outcome = await rig.expire(send_for=send_for, language_for=language_for, assistant_name_for=name_for,
+                               paused_for=paused_for)
+    assert (outcome.changed, outcome.called) == (0, 1)
+    assert rig.said() == [("two", "eo:queue_expired_client|Nib"), ("Sable", "promoted|Two"),
+                          ("two", "promoted_client")]
+    assert "hook=send_for" in caplog.text and SECRET not in caplog.text
+    assert [h.tenant_id for h in await rig.store.uncalled()] == ["bad", "none"]
 
 
 # ── the errors a host may want back ──────────────────────────────────────────────────────────────
