@@ -10,8 +10,8 @@ channel, so a change is live at once and not at the next start.
 * a channel with no secret is built and rejects every delivery. Anybody who learns its address could
   otherwise write as any contact. ``allow_unverified`` names the providers that may run without one;
 * credentials that cannot be read are an error, not a channel with nothing in it;
-* an address typed into a row is only called through the guard the host passes
-  (:meth:`cogno_gateway.outbound_address.OutboundGuard.guarded_channel_class`).
+* an address typed into a row is only called through the guard the host passes, a function of its own over
+  :meth:`cogno_gateway.outbound_address.OutboundGuard.guarded_channel_class`.
 
 One bad row never stops the others: it is left out, with a line in the log that says the provider and the
 exception's class.

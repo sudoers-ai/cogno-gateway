@@ -224,8 +224,8 @@ def session_id_for(tenant_id: str, provider_or_channel: str, sender: str, *, pre
     Both get the same key here when they hold the same id (*One key is not one person*, above).
 
     Raises :class:`AmbiguousId` for a blank tenant or sender, a tenant or channel with the separator in it, a
-    sender that would make the key read as a group's, and a WhatsApp one that is not clearly one contact. No option composes one of those: two people, or
-    two tenants, would share one conversation."""
+    sender that would make the key read as a group's, and a WhatsApp one that is not clearly one contact. No
+    option composes one of those: two people, or two tenants, would share one conversation."""
     who = canonical_sender_id(provider_or_channel, sender)
     head = _head(tenant_id, provider_or_channel)
     if who is None or not str(who).strip():
