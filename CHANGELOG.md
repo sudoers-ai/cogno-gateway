@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Added
+- **`cogno_gateway.whatsapp_export`: read an exported WhatsApp conversation.**
+  `read_export(data, tz, date_order="")` takes the bytes of the `.txt`, or of the `.zip` that holds
+  it, and returns an `Export`: each message a person wrote (`ExportLine`: its place, the name the
+  file gives, the timestamp, the words) and the counts of what is not words (notices, omitted files,
+  deleted messages). Android and iPhone, in English and Portuguese, 24 hours or AM/PM.
+  - **Day and month are decided once, by the whole file.** A file that does not settle the order is
+    refused with `date_order_unknown` and takes the answer of whoever sent it in `date_order`.
+  - A header that goes back in time is not a message: its lines are left out and counted. One that
+    fits the order cannot be told from a real one.
+  - The file is untrusted: ceilings on bytes, lines and messages, nothing extracted to disk, and a
+    refusal is `ExportRefused` with a closed `code` and never a word of the file.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.
