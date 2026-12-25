@@ -26,6 +26,8 @@ from typing import Mapping, Optional
 import httpx
 
 from cogno_gateway.chunker import split_message
+from cogno_gateway.credential import header_credential
+from cogno_gateway.failure import CALL_ERRORS, failure_detail, failure_status, without_text
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
 from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
@@ -232,7 +234,8 @@ class EvolutionChannel:
                 logger.warning("channel=whatsapp event=verify_open reason=no_secret_configured")
 
     def _headers(self) -> dict:
-        return {"apikey": self._cfg.token, "Content-Type": "application/json"}
+        """The headers every call carries. Raises ``CredentialError`` when a header cannot carry the key."""
+        return {"apikey": header_credential(self._cfg.token), "Content-Type": "application/json"}
 
     # ── verify ────────────────────────────────────────────────────────
     def verify(self, *, headers: Mapping[str, str], body: bytes) -> bool:
@@ -525,14 +528,18 @@ class EvolutionChannel:
     # ── fetch media (getBase64FromMediaMessage) ───────────────────────
     async def fetch_media(self, ref: MediaRef) -> bytes:
         url = f"{self._base}/chat/getBase64FromMediaMessage/{self._instance}"
-        async with build_async_client(self._cfg) as client:
-            r = await client.post(url, headers=self._headers(),
-                                  json={"message": {"key": {"id": ref.ref}}})
-            r.raise_for_status()
-            b64 = r.json().get("base64", "")
-            if not b64:
-                raise GatewayError(f"Evolution returned no base64 for message {ref.ref!r}")
-            return base64.b64decode(b64)
+        try:
+            async with build_async_client(self._cfg) as client:
+                r = await client.post(url, headers=self._headers(),
+                                      json={"message": {"key": {"id": ref.ref}}})
+                r.raise_for_status()
+                b64 = r.json().get("base64", "")
+                if not b64:
+                    raise GatewayError(f"Evolution returned no base64 for message {ref.ref!r}")
+                return base64.b64decode(b64)
+        except CALL_ERRORS as exc:
+            failed = without_text(exc)
+        raise failed
 
     # ── group info: own owner candidates + members + the room's subject (one findGroupInfos read) ──
     async def group_info(
@@ -671,7 +678,7 @@ class EvolutionChannel:
                 logger.warning("channel=whatsapp event=typing_failed status=%d", resp.status_code)
                 return False
             return True
-        except httpx.HTTPError as exc:
+        except CALL_ERRORS as exc:
             logger.warning("channel=whatsapp event=typing_failed error=%s", type(exc).__name__)
             return False
 
@@ -838,8 +845,9 @@ class EvolutionChannel:
                         f"{self._base}/message/sendMedia/{self._instance}",
                         headers=self._headers(), json=media_body)
                     ids.append(str(resp.json().get("key", {}).get("id", "")))
-            except httpx.HTTPError as exc:
-                logger.warning("channel=whatsapp event=send_failed sent=%d error=%s", len(ids), exc)
-                return SendResult(ok=False, message_ids=ids, error=str(exc))
+            except CALL_ERRORS as exc:
+                logger.warning("channel=whatsapp event=send_failed sent=%d error=%s status=%s",
+                               len(ids), type(exc).__name__, failure_status(exc))
+                return SendResult(ok=False, message_ids=ids, error=failure_detail(exc))
         logger.debug("channel=whatsapp event=message_sent chunks=%d ok=true", len(ids))
         return SendResult(ok=True, message_ids=ids)

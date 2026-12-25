@@ -23,8 +23,8 @@ veja `cogno/core/logging.py` no host como referência.
 
 ## Nota específica do cogno-gateway
 
-- **WARNING** em `verify()` falho (assinatura/secret/apikey inválida) e em
-  `HTTPError` no send (`SendResult.ok=False`).
+- **WARNING** em `verify()` falho (assinatura/secret/apikey inválida) e num send que
+  falhou (`SendResult.ok=False`).
 - **WARNING também num send que RECUPEROU**, e é a excepção à linha acima: o
   `event=send_retry attempt=2` do Telegram dispara quando a 1.ª chamada HTTP falhou
   por transporte, e a chamada seguinte pode ter sucesso — `SendResult.ok=True`. Não é
@@ -33,12 +33,16 @@ veja `cogno/core/logging.py` no host como referência.
   contá-lo depois. O `after=` traz SÓ a CLASSE da excepção, nunca o `str(exc)`: num
   `ReadTimeout` ele é vazio e faria a linha dizer `error=`, indistinguível de «não
   houve erro», e nenhum texto escrito pela excepção entra numa linha de log.
-- **O `event=send_failed` do Telegram traz `error=<classe> status=<código|none>` e mais
-  nada.** O token do bot está no caminho de cada URL da Bot API (`/bot<TOKEN>/…`) e o
-  httpx escreve o URL no texto do `HTTPStatusError`; numa resposta sem corpo (redirect,
-  5xx de um proxy) esse texto era o erro inteiro, e a linha levava o token. A razão com
-  as palavras do Telegram vai para o host em `SendResult.error`, com o token mascarado
-  como `[token]` (`/bot[token]/`), em claro e percent-encoded.
+- **`event=send_failed` carries `sent=<n> error=<class> status=<code|none>` and nothing else, on the three
+  adapters that call a provider** (Telegram, Evolution, WhatsApp Cloud). An exception of the HTTP client may
+  quote the request it is about, and the request carries the channel's credential, so its text is never in
+  a line of this package: `cogno_gateway.failure` is the one definition of what a failure says.
+  `SendResult.error` follows it: `<status> <class>` or the class alone, and the address families tried when
+  none connected. Telegram's own wording ("chat not found") goes to the host there too, with the bot token
+  masked as `[token]`, by its value and by its place in the address.
+- **`error=CredentialError` is a credential no request can carry**, refused before there is a request
+  (`cogno_gateway.credential`): `SendResult.error` is `credential_invalid`, and nothing was sent. It is
+  never the client that finds out, so the client's own loggers have no failed request to describe.
 - **O `event=group_participants_failed` do Evolution traz SÓ `error=<classe>`.** É a única
   linha de `EvolutionChannel.group_participants` (a leitura que um host faz ao lado do registo
   de uma sala para aprender o LID próprio do bot, nunca num turno). Dispara em qualquer falha das
@@ -52,6 +56,9 @@ veja `cogno/core/logging.py` no host como referência.
   põe a raiz em INFO mantém `logging.getLogger("httpx")` em WARNING. É um requisito do
   host, e o host de referência já o cumpre: a sua configuração de logging de produção
   fixa o `httpx` em WARNING entre os tectos por pacote.
+- **The same holds for the `httpcore` loggers, at DEBUG.** They trace each step of a request, the failed
+  ones with the text of their own exception, and those lines are not this package's. A host that turns the
+  root to DEBUG keeps `logging.getLogger("httpcore")` above it.
 - **`event=mentions_unsupported` and `event=mention_token_absent` carry NO id** — a mention's
   `user_id` and `label` are the member's own data, so neither ever reaches a log line (the same rule
   as `outbound_markup` below). `mentions_unsupported` is a WARNING on a send that was given
@@ -129,7 +136,8 @@ veja `cogno/core/logging.py` no host como referência.
   context is not there: `tenant_sha=` is the digest the host's `fingerprint` makes, or `-`, and never the
   id. The Bot API URL, the text of an exception and Telegram's own description never go in these two. A
   registration Telegram refuses leaves the registrar's own WARNING as well, `telegram_setwebhook_failed`,
-  with `key=` and, in `desc=`, that description.
+  with `key=` and, in `desc=`, that description. Whoever answers may repeat the address it was asked at, so
+  the bot token is masked in it, and in the `desc=` of `telegram_deletewebhook_failed`.
 - **WARNING on `event=outbound_address_refused`, with `surface=` and `reason=` only.** A destination
   somebody typed was not public. `surface=` is the door (`channel_use`, `channel_media`, or the name a host
   gives its own), `reason=` is `internal`, `unresolved` or `invalid`. `internal` is also what a check that

@@ -41,6 +41,9 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.5",
     "mypy>=1.8",
+    # `test_ci_runs_every_test_file.py` reads the workflows with it. A hard dev dependency and not an
+    # importorskip: a check that skips itself is the thing it checks for.
+    "pyyaml>=6.0",
 ]
 
 [build-system]

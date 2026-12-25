@@ -23,7 +23,10 @@ delivering; this brings the delivery into existence:
 It is transport, and only transport. ``webhook_key`` is an opaque string the caller chooses and
 this module only ever renders into a URL; what it means (a tenant, a workspace, one bot) is the
 application's decision. Errors come back as ``(ok, description)`` with Telegram's own wording —
-an admin click must surface the reason, never 500 and never claim success.
+an admin click must surface the reason, never 500 and never claim success. Whatever answered may
+repeat the address it was asked at, and the bot token is in that address, so the wording is given
+with the token masked (:func:`cogno_gateway.failure.redact_token`). A token no address can carry is
+``credential_invalid``, and nothing is sent (:mod:`cogno_gateway.credential`).
 
 :class:`NullTelegramRegistrar` is the explicit no-op for an assembly with no public URL: every
 call reports WHY instead of silently reporting success, which is the failure mode a plain
@@ -45,6 +48,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from cogno_gateway.credential import CREDENTIAL_INVALID, CredentialError, path_credential
+from cogno_gateway.failure import redact_token
 from cogno_gateway.net import build_async_client
 
 logger = logging.getLogger(__name__)
@@ -90,6 +95,22 @@ def reads_all_of(data: Any) -> "Optional[bool]":
     return value if isinstance(value, bool) else None
 
 
+def _outcome(resp: Any, token: str) -> "tuple[bool, str]":
+    """``(ok, description)`` of an answer: ``""`` when it said yes, else its own words with ``token``
+    masked, or the status when it had none."""
+    data = resp.json() if resp.status_code < 500 else {}
+    if data.get("ok"):
+        return True, ""
+    return False, redact_token(str(data.get("description", "") or f"HTTP {resp.status_code}"), token)
+
+
+def _not_made(method: str, exc: Exception) -> str:
+    """The reason a call gave no answer that could be read: the exception's class, never its text."""
+    if isinstance(exc, CredentialError):
+        return CREDENTIAL_INVALID
+    return f"{method} request failed: {type(exc).__name__}"
+
+
 class TelegramWebhookRegistrar:
     """Registers a bot's webhook back at the caller's own public URL, with the shared secret
     Telegram replays as ``X-Telegram-Bot-Api-Secret-Token`` — the exact header
@@ -108,7 +129,8 @@ class TelegramWebhookRegistrar:
         self._api_base = api_base.rstrip("/")
 
     async def register(self, *, token: str, webhook_key: str, secret: str) -> "tuple[bool, str]":
-        """``(ok, description)`` — ``description`` is Telegram's own wording on failure."""
+        """``(ok, description)`` — ``description`` is Telegram's own wording on failure, with the bot
+        token masked."""
         if not self._webhook_base:
             return False, "no public URL configured (COGNO_PUBLIC_URL)"
         if not token:
@@ -119,21 +141,17 @@ class TelegramWebhookRegistrar:
                          "allowed_updates": _ALLOWED_UPDATES}
         if secret:
             payload["secret_token"] = secret
-        url = f"{self._api_base}/bot{token}/setWebhook"
         try:
-            resp = await self._post(url, payload)
-            data = resp.json() if resp.status_code < 500 else {}
-            ok = bool(data.get("ok"))
-            desc = str(data.get("description", "") or f"HTTP {resp.status_code}")
+            resp = await self._post(self._method(token, "setWebhook"), payload)
+            ok, desc = _outcome(resp, token)
             if not ok:
-                # No token/secret in logs — the URL alone would leak the bot token.
                 logger.warning("event=telegram_setwebhook_failed key=%s desc=%s",
                                webhook_key, desc)
-            return ok, "" if ok else desc
+            return ok, desc
         except Exception as exc:  # noqa: BLE001 — an admin click must see the reason
             logger.warning("event=telegram_setwebhook_error key=%s error=%s",
                            webhook_key, type(exc).__name__)
-            return False, f"setWebhook request failed: {type(exc).__name__}"
+            return False, _not_made("setWebhook", exc)
 
     async def unregister(self, *, token: str, drop_pending: bool = True) -> "tuple[bool, str]":
         """``deleteWebhook`` — the other half of the lifecycle.
@@ -162,17 +180,15 @@ class TelegramWebhookRegistrar:
         if not token:
             return False, "bot token missing from the channel credentials"
         try:
-            resp = await self._post(f"{self._api_base}/bot{token}/deleteWebhook",
+            resp = await self._post(self._method(token, "deleteWebhook"),
                                     {"drop_pending_updates": drop_pending})
-            data = resp.json() if resp.status_code < 500 else {}
-            ok = bool(data.get("ok"))
-            desc = str(data.get("description", "") or f"HTTP {resp.status_code}")
+            ok, desc = _outcome(resp, token)
             if not ok:
                 logger.warning("event=telegram_deletewebhook_failed desc=%s", desc)
-            return ok, "" if ok else desc
+            return ok, desc
         except Exception as exc:  # noqa: BLE001 — an admin click must see the reason
             logger.warning("event=telegram_deletewebhook_error error=%s", type(exc).__name__)
-            return False, f"deleteWebhook request failed: {type(exc).__name__}"
+            return False, _not_made("deleteWebhook", exc)
 
     async def bot_username(self, *, token: str) -> str:
         """The bot's ``@handle`` via ``getMe``, or ``""``.
@@ -189,7 +205,7 @@ class TelegramWebhookRegistrar:
         if not token:
             return ""
         try:
-            resp = await self._get(f"{self._api_base}/bot{token}/getMe")
+            resp = await self._get(self._method(token, "getMe"))
             data = resp.json() if resp.status_code < 500 else {}
             if not data.get("ok"):
                 return ""
@@ -209,11 +225,15 @@ class TelegramWebhookRegistrar:
         if not token:
             return None
         try:
-            resp = await self._get(f"{self._api_base}/bot{token}/getMe")
+            resp = await self._get(self._method(token, "getMe"))
             return reads_all_of(resp.json() if resp.status_code < 500 else {})
         except Exception as exc:  # noqa: BLE001 — unknown, never a failure of the caller
             logger.warning("event=telegram_getme_failed error=%s", type(exc).__name__)
             return None
+
+    def _method(self, token: str, name: str) -> str:
+        """The address of a Bot API method. Raises ``CredentialError`` when a URL cannot carry the token."""
+        return f"{self._api_base}/bot{path_credential(token)}/{name}"
 
     async def _get(self, url: str) -> "Any":
         if self._client is not None:

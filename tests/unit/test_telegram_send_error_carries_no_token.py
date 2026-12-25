@@ -190,7 +190,7 @@ CONTROLS = {
         lambda r: httpx.Response(400, json={"ok": False,
                                             "description": "Bad Request: chat not found"}),
         "400 Bad Request: chat not found"),
-    # the word "bot" is not the token: the mask goes by the token's value, not by a pattern
+    # the word "bot" is not the token: what is masked is its value, and its place in an address
     "description naming the bot": (
         lambda r: httpx.Response(403, json={"ok": False,
                                             "description": "Forbidden: bot was blocked by the user"}),

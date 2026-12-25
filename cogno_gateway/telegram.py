@@ -12,13 +12,13 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
-import re
 from typing import Any, Mapping, Optional
-from urllib.parse import quote
 
 import httpx
 
 from cogno_gateway.chunker import split_message
+from cogno_gateway.credential import path_credential
+from cogno_gateway.failure import CALL_ERRORS, failure_detail, failure_status, without_text
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
 from cogno_gateway.pacing import resolve as resolve_pacing, send_paced
@@ -99,68 +99,6 @@ def _utf16_len(s: str) -> int:
     return len(s.encode("utf-16-le")) // 2
 
 
-#: What the bot token becomes wherever this module reports an error. The token sits in the PATH
-#: of every Bot API URL (``/bot<TOKEN>/sendMessage``), so masking the value turns that segment
-#: into ``/bot[token]/`` and leaves the rest of the text readable.
-_TOKEN_MASK = "[token]"
-
-
-def _redact_token(text: str, token: str) -> str:
-    """``text`` with every occurrence of ``token`` replaced by ``[token]``: as written, and
-    percent-encoded. A Telegram token has one character a URL escapes, the ``:``, and a proxy that
-    echoes the path may write it ``%3A`` or ``%3a``. The match ignores case, so it can only mask
-    more, never less. An empty ``token`` masks nothing; the constructor refuses one."""
-    if not token:
-        return text
-    forms = sorted({token, quote(token, safe="")}, key=len, reverse=True)
-    return re.sub("|".join(re.escape(f) for f in forms), _TOKEN_MASK, text, flags=re.IGNORECASE)
-
-
-def _error_detail(exc: "httpx.HTTPError", token: str) -> str:
-    """The reason a send failed, for ``SendResult.error``, and never the bot token.
-
-    On a non-2xx, ``raise_for_status`` raises ``HTTPStatusError`` whose ``response`` body carries
-    Telegram's ``{"ok": false, "description": "..."}`` (e.g. "chat not found", "can't parse
-    entities …"); surface that so a failure is diagnosable. A body that is not JSON is surfaced as
-    its text.
-
-    An answer with NO body (a redirect, a proxy's 5xx) has nothing of Telegram's to say, and the
-    exception's own text is the one thing that must not stand in for it: httpx writes the request
-    URL into it (``Server error '502 Bad Gateway' for url 'https://api.telegram.org/bot<TOKEN>/…'``),
-    and the token is in that URL. Measured with a planted token on 0.1.2: a 502 and a 302 with no
-    body, and a 500 whose HTML echoed the URL, each put the token into this field and into the
-    ``send_failed`` log line. So a bodiless answer reads ``<status> <ExceptionClass>``
-    (``502 HTTPStatusError``), which is the whole diagnosis it has.
-
-    Transport errors have no response and no ``description``, and (measured) usually no message
-    either: httpx maps httpcore's timeout to ``ReadTimeout(str(inner))`` and that inner exception
-    is a bare ``TimeoutError``, so ``str(exc)`` is ``""``. Fall back to the exception CLASS, which
-    is the whole diagnosis for this family: ``ReadTimeout`` says the request went out and no answer
-    came back, ``ConnectError`` says it never left. Never the empty string. A message that is not
-    empty is kept: the address-family walk names the families it tried there (``cogno_gateway.net``).
-
-    Every text that comes from outside (the description, the body, the transport message) goes
-    through :func:`_redact_token`. A body can echo the URL, and nothing here proves that a transport
-    message never will."""
-    resp = getattr(exc, "response", None)
-    if resp is not None:
-        try:
-            desc = resp.json().get("description")
-        except Exception:  # noqa: BLE001 — non-JSON body → use raw text
-            desc = None
-        detail = desc or (resp.text or "").strip()
-        if detail:
-            return f"{resp.status_code} {_redact_token(str(detail), token)}"
-        return f"{resp.status_code} {type(exc).__name__}"
-    return _redact_token(str(exc), token) or type(exc).__name__
-
-
-def _log_status(exc: BaseException) -> str:
-    """The HTTP status of a failed call, for a log line: ``none`` when no answer came back."""
-    status = getattr(getattr(exc, "response", None), "status_code", None)
-    return "none" if status is None else str(status)
-
-
 def _is_transport_error(exc: BaseException) -> bool:
     """Did we fail to get an ANSWER, as opposed to getting an answer that said no?
 
@@ -226,6 +164,10 @@ class TelegramChannel:
             else:
                 logger.warning("channel=telegram event=verify_open reason=no_secret_configured")
 
+    def _url(self, path: str, *, files: bool = False) -> str:
+        """The address of a Bot API method, or with ``files`` of a file. The ONE place the token is written
+        in a URL. Raises ``CredentialError``, and no call is made, when a URL cannot carry it."""
+        return f"{_API}{'/file' if files else ''}/bot{path_credential(self._token)}/{path}"
 
     # ── one HTTP call, with one retry on a transport failure ──────────
     async def _post(self, client: "httpx.AsyncClient", url: str,
@@ -680,23 +622,27 @@ class TelegramChannel:
         from cogno_gateway.telegram_provisioning import reads_all_of
         try:
             async with build_async_client(timeout=timeout) as client:
-                resp = await client.get(f"{_API}/bot{self._token}/getMe")
+                resp = await client.get(self._url("getMe"))
             return reads_all_of(resp.json() if resp.status_code < 500 else {})
         except Exception as exc:  # noqa: BLE001 — unknown, never a failure of the caller
             logger.warning("channel=telegram event=getme_failed error=%s", type(exc).__name__)
             return None
 
     async def fetch_media(self, ref: MediaRef) -> bytes:
-        async with build_async_client(self._cfg) as client:
-            r = await client.get(f"{_API}/bot{self._token}/getFile",
-                                  params={"file_id": ref.ref})
-            r.raise_for_status()
-            file_path = r.json().get("result", {}).get("file_path", "")
-            if not file_path:
-                raise GatewayError(f"Telegram getFile returned no file_path for {ref.ref!r}")
-            dl = await client.get(f"{_API}/file/bot{self._token}/{file_path}")
-            dl.raise_for_status()
-            return dl.content
+        try:
+            async with build_async_client(self._cfg) as client:
+                r = await client.get(self._url("getFile"),
+                                      params={"file_id": ref.ref})
+                r.raise_for_status()
+                file_path = r.json().get("result", {}).get("file_path", "")
+                if not file_path:
+                    raise GatewayError(f"Telegram getFile returned no file_path for {ref.ref!r}")
+                dl = await client.get(self._url(file_path, files=True))
+                dl.raise_for_status()
+                return dl.content
+        except CALL_ERRORS as exc:
+            failed = without_text(exc)
+        raise failed
 
     async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
         """The "typing…" chat action (``sendChatAction``). One POST, NO retry, a short timeout:
@@ -711,10 +657,10 @@ class TelegramChannel:
         try:
             async with build_async_client(self._cfg, timeout=_TYPING_TIMEOUT_SECONDS) as client:
                 resp = await _post_once(
-                    client, f"{_API}/bot{self._token}/sendChatAction",
+                    client, self._url("sendChatAction"),
                     json={"chat_id": recipient, "action": action})
             return resp.status_code < 400
-        except httpx.HTTPError as exc:
+        except CALL_ERRORS as exc:
             logger.warning("channel=telegram event=typing_failed error=%s", type(exc).__name__)
             return False
 
@@ -811,7 +757,7 @@ class TelegramChannel:
             try:
                 if message.reaction:
                     await self._post(
-                        client, f"{_API}/bot{self._token}/setMessageReaction",
+                        client, self._url("setMessageReaction"),
                         json={"chat_id": recipient,
                               "message_id": int(message.reaction.target_message_id or 0),
                               "reaction": [{"type": "emoji", "emoji": message.reaction.emoji}]})
@@ -848,7 +794,7 @@ class TelegramChannel:
                         body["entities"] = entities
                     if markup and i == len(chunks) - 1:
                         body["reply_markup"] = markup
-                    resp = await self._post(client, f"{_API}/bot{self._token}/sendMessage",
+                    resp = await self._post(client, self._url("sendMessage"),
                                             json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
 
@@ -862,7 +808,7 @@ class TelegramChannel:
                                  show_typing=lambda: self.send_typing(recipient))
                 if message.audio is not None:
                     resp = await self._post(
-                        client, f"{_API}/bot{self._token}/sendVoice",
+                        client, self._url("sendVoice"),
                         data={"chat_id": recipient},
                         files={"voice": (f"voice.{message.audio_format}", message.audio,
                                          "audio/ogg")})
@@ -874,36 +820,35 @@ class TelegramChannel:
                             form["caption"] = m.caption
                         name, mime = _ANIMATION_FILES[animation_kind(m)]
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendAnimation", data=form,
+                            client, self._url("sendAnimation"), data=form,
                             files={"animation": (name, m.data, mime)})
                     elif isinstance(m, AnimationRef):
                         body = {"chat_id": recipient, "animation": m.url}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendAnimation", json=body)
+                            client, self._url("sendAnimation"), json=body)
                     elif image_mime(m.mime):
                         body = {"chat_id": recipient, "photo": m.url or m.ref}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendPhoto", json=body)
+                            client, self._url("sendPhoto"), json=body)
                     else:
                         body = {"chat_id": recipient, "document": m.url or m.ref}
                         if m.caption:
                             body["caption"] = m.caption
                         resp = await self._post(
-                            client, f"{_API}/bot{self._token}/sendDocument", json=body)
+                            client, self._url("sendDocument"), json=body)
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
-            except httpx.HTTPError as exc:
+            except CALL_ERRORS as exc:
                 # The log line names what happened by CLASS and STATUS only, never by text the
-                # exception or the provider wrote: ``str(exc)`` carried the bot token (see
-                # ``_error_detail``). Telegram's own wording goes to the host in
-                # ``SendResult.error``, with the token masked.
+                # exception or the provider wrote (``cogno_gateway.failure``). Telegram's own
+                # wording goes to the host in ``SendResult.error``, with the token masked.
                 logger.warning("channel=telegram event=send_failed sent=%d error=%s status=%s",
-                               len(ids), type(exc).__name__, _log_status(exc))
+                               len(ids), type(exc).__name__, failure_status(exc))
                 return SendResult(ok=False, message_ids=ids,
-                                  error=_error_detail(exc, self._token))
+                                  error=failure_detail(exc, token=self._token))
         logger.debug("channel=telegram event=message_sent chunks=%d ok=true", len(ids))
         return SendResult(ok=True, message_ids=ids)
 
@@ -937,7 +882,7 @@ class TelegramChannel:
 
         The question and the options are third-party text (the poll body), so no log line carries
         them; a failure is named by class and status exactly as :meth:`send`'s is, through the same
-        token-masking :func:`_error_detail`. Each provider call goes through :meth:`_post`, which
+        token-masking ``failure_detail``. Each provider call goes through :meth:`_post`, which
         retries once on a transport failure."""
         poll = message.poll
         assert poll is not None  # only reached from send() under `message.poll is not None`
@@ -950,20 +895,21 @@ class TelegramChannel:
         async with build_async_client(self._cfg) as client:
             try:
                 for chunk in split_message(text, max_chars=max_chars):
-                    resp = await self._post(client, f"{_API}/bot{self._token}/sendMessage",
+                    resp = await self._post(client, self._url("sendMessage"),
                                             json={"chat_id": recipient, "text": chunk})
                     ids.append(str(resp.json().get("result", {}).get("message_id", "")))
-                resp = await self._post(client, f"{_API}/bot{self._token}/sendPoll", json={
+                resp = await self._post(client, self._url("sendPoll"), json={
                     "chat_id": recipient,
                     "question": poll.question,
                     "options": list(poll.options),
                     "is_anonymous": False,
                     "allows_multiple_answers": poll.multiple,
                 })
-            except httpx.HTTPError as exc:
+            except CALL_ERRORS as exc:
                 logger.warning("channel=telegram event=send_failed sent=%d error=%s status=%s",
-                               len(ids), type(exc).__name__, _log_status(exc))
-                return SendResult(ok=False, message_ids=ids, error=_error_detail(exc, self._token))
+                               len(ids), type(exc).__name__, failure_status(exc))
+                return SendResult(ok=False, message_ids=ids,
+                                  error=failure_detail(exc, token=self._token))
         result = resp.json().get("result", {}) or {}
         ids.append(str(result.get("message_id", "")))
         poll_id = str((result.get("poll") or {}).get("id", ""))

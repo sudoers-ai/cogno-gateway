@@ -23,8 +23,14 @@ wa = create_channel("whatsapp", ChannelConfig(base_url=evo_url, token=apikey, in
 web = create_channel("web")     # the cogno-cloud-ui {session_id, message} contract
 
 msg = tg.parse_inbound(payload)                 # → InboundMessage (content-typed)
-await tg.send(msg.sender, OutboundMessage(text="resposta"))   # auto-chunked
+sent = await tg.send(msg.sender, OutboundMessage(text="resposta"))   # auto-chunked
+if not sent.ok:                     # a send that failed is RETURNED, not raised
+    log.warning("reply not delivered: %s", sent.error)      # "404 …", "ReadTimeout", "credential_invalid"
 ```
+
+**Check `ok` on every send.** A provider that refuses, a network that is down and a credential no
+request can carry all come back as `SendResult(ok=False, error=…)`, and a reply whose `ok` nobody reads
+is lost in silence. `error` never holds the credential.
 
 ## Rich, content-typed messages
 
@@ -43,7 +49,9 @@ To **@-mention members** in a group reply, list them in `OutboundMessage(mention
 ```python
 from cogno_gateway import Mention
 tok = wa.mention_token(author_jid, "Ana")                      # "@5511999999999" on WhatsApp
-await wa.send(room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mention(author_jid, "Ana")]))
+sent = await wa.send(room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mention(author_jid, "Ana")]))
+if not sent.ok:
+    log.warning("reply not delivered: %s", sent.error)
 ```
 
 `mention_token` is the single definition of how a mention appears per channel. On **WhatsApp** via `EvolutionChannel` it is `"@" + <id digits>` (WhatsApp shows each member the contact's own name in place of the token); `EvolutionChannel` then sends `sendText` with `"mentioned": [<ids>]`, only on the chunk that carries the tokens, and never `mentionsEveryOne`. At most `MAX_MENTIONS` (3) per message — more raises `ValueError` before any call. A **LID** (`<digits>@lid`) cannot be mentioned in this Evolution version, so its token is the plain label and it is left out of `mentioned` (mention a member by the phone JID the parser exposes as `author`). On **Telegram** the token is the plain `label` too, but `TelegramChannel.send` notifies the member with a `text_mention` entity placed **over** that label on `sendMessage`, carrying their numeric `user.id` — so a member with no public `@username` is still pinged. The entity `offset` and `length` are in **UTF-16 code units** (an emoji is a surrogate pair, counting as two); the gateway sets no `parse_mode`, so the entities are the only parse surface and the text is sent literally. The same `MAX_MENTIONS` and `event=mention_token_absent` rules apply. The **WhatsApp Cloud API** (no groups) and the **web widget** still return the plain `label`, send the text as-is, and log `event=mentions_unsupported` (no id). See [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#3-replying-outbound).
@@ -221,13 +229,18 @@ from cogno_gateway import TelegramWebhookRegistrar, build_telegram_registrar
 
 reg = TelegramWebhookRegistrar(webhook_base="https://my.app")   # the public URL YOU serve
 ok, why = await reg.register(token=bot_token, webhook_key="telegram-acme", secret=hook_secret)
+if not ok:
+    show_the_admin(why)                                          # Telegram's words, the token masked
 handle = await reg.bot_username(token=bot_token)                # "@acme_bot", or ""
 ok, why = await reg.unregister(token=bot_token, drop_pending=True)
+if not ok:
+    show_the_admin(why)
 ```
 
 `webhook_key` is an **opaque key you choose**, rendered into `{webhook_base}/webhook/{key}`.
-Failures come back as `(False, description)` in Telegram's own wording — an admin click must
-surface the reason, never 500 and never claim "registered".
+Failures come back as `(False, description)` in Telegram's own wording, with the bot token masked
+— an admin click must surface the reason, never 500 and never claim "registered". A token no URL
+can carry (a line break, a space, a typographic quote) is `credential_invalid`, with nothing sent.
 
 `unregister` is the half that is easy to leave out, and its absence is silent: switching a channel
 off on your side only stops *you*. Telegram keeps delivering to a URL that now 404s, retries,

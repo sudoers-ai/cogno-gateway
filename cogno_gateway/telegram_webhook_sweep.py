@@ -35,7 +35,7 @@ text of an exception is written. A line of this module has an outcome from the c
 the HTTP status, an exception's CLASS, and the tenant only as the digest ``fingerprint`` makes of it
 (``-`` without one). When Telegram refuses an address, the registrar this pass calls writes the line it
 writes on any registration, ``telegram_setwebhook_failed``: that one does carry the channel's
-``webhook_key`` and Telegram's own description of the refusal.
+``webhook_key`` and Telegram's own description of the refusal, with the token masked.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Protocol
 
+from cogno_gateway.credential import path_credential
+from cogno_gateway.failure import CALL_ERRORS, without_text
 from cogno_gateway.net import build_async_client
 from cogno_gateway.public_url import probe_url
 from cogno_gateway.telegram_provisioning import TelegramWebhookRegistrar, telegram_webhook_url
@@ -247,17 +249,22 @@ def http_info_reader(*, api_base: str = "", timeout: float = 15.0, client: Any =
     base = (api_base or TELEGRAM_API).rstrip("/")
 
     async def _read(token: str) -> "tuple[int, str]":
-        url = f"{base}/bot{token}/getWebhookInfo"
-        if client is not None:
-            resp = await client.get(url)
+        try:
+            url = f"{base}/bot{path_credential(token)}/getWebhookInfo"
+            if client is not None:
+                resp = await client.get(url)
+            else:
+                async with build_async_client(timeout=timeout) as own:
+                    resp = await own.get(url)
+        except CALL_ERRORS as exc:
+            failed = without_text(exc)               # the URL carries the token
         else:
-            async with build_async_client(timeout=timeout) as own:
-                resp = await own.get(url)
-        if resp.status_code != 200:
-            return resp.status_code, ""
-        data = resp.json() if resp.content else {}
-        result = data.get("result") if isinstance(data, dict) else None
-        return 200, str(result.get("url", "") or "") if isinstance(result, dict) else ""
+            if resp.status_code != 200:
+                return resp.status_code, ""
+            data = resp.json() if resp.content else {}
+            result = data.get("result") if isinstance(data, dict) else None
+            return 200, str(result.get("url", "") or "") if isinstance(result, dict) else ""
+        raise failed
     return _read
 
 

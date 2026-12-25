@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Security
+- **A failed provider call never reports the credential it was made with.** An exception of the HTTP client
+  may quote its request, so its text no longer reaches a log line, a returned field or a raised message:
+  what a failure says is the exception's class and, when the provider answered, the HTTP status. One
+  definition, `cogno_gateway.failure`, for every adapter and provisioner.
+  - `event=send_failed` on Evolution and WhatsApp Cloud reads `sent=<n> error=<class> status=<code|none>`, as
+    Telegram's already did, and their `SendResult.error` is `<status> <class>` (`502 HTTPStatusError`) or the
+    class alone (`ReadTimeout`). The address families that were tried are still named there. Telegram's
+    `SendResult.error` is unchanged.
+  - What `fetch_media`, `EvolutionWhatsAppProvisioner` and `http_info_reader` raise keeps its class, its
+    `response` and its `request`; the message is the class and the status, and no other exception is kept
+    behind it (`__cause__` and `__context__` are empty).
+  - An address the client cannot read is now a failed send (`SendResult(ok=False)`) and a `False` from
+    `send_typing`, where some shapes of it raised.
+- **A credential no request can carry is refused before there is a request.** `cogno_gateway.credential` reads
+  it: a header takes printable ASCII with no space at either end, the path of a URL the characters it writes
+  unchanged (and `/test`, for Telegram's test servers). Anything else, an empty one included, is
+  `SendResult(ok=False, error="credential_invalid")`, `False` from `send_typing`, `(False,
+  "credential_invalid")` from the Telegram registrar, and `CredentialError`, an `httpx.LocalProtocolError`,
+  from the calls that raise.
+- **Telegram's own words never bring the bot token back.** The reason `register` and `unregister` return, their
+  log line and `SendResult.error` are given with the token masked by its value, however it is written, and by
+  its place in a Bot API address.
+- **A missing webhook secret is accepted only by the literal `require_secret=False`.** Any other value keeps
+  the check closed, an empty text and a `0` included; `None` is still "unset", the secure default of each
+  kind. `WebChannel(require_secret=…)` reads its argument the same way, and `None` there is the same as leaving
+  it out: the widget is open.
+
 ### Added
 - **`cogno_gateway.whatsapp_export`: read an exported WhatsApp conversation.**
   `read_export(data, tz, date_order="")` takes the bytes of the `.txt`, or of the `.zip` that holds
@@ -73,6 +101,11 @@
 - **The name of a received document reaches `MediaRef.filename` on Evolution**, in both
   `parse_inbound` and `parse_own_message`; it was dropped. Absent or malformed, it is `""`.
 - **A document sent to Telegram carries its caption**, as a photo already did; it was dropped.
+
+### Changed
+
+- **A release is published only after the unit suite passes on it**, and only from a tag that is the version
+  in `pyproject.toml`. A manual run of the workflow is started on the tag, too.
 
 ## 0.1.28 — 2026-12-17
 

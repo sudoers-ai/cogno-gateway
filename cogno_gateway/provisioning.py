@@ -32,6 +32,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol, runtime_checkable
 
+from cogno_gateway.credential import header_credential
+from cogno_gateway.failure import CALL_ERRORS, without_text
 from cogno_gateway.net import build_async_client
 
 logger = logging.getLogger("cogno_gateway.provisioning")
@@ -212,12 +214,19 @@ class EvolutionWhatsAppProvisioner:
         return self._instance_template.format(account=account)
 
     async def _request(self, method: str, path: str, *, json: "Optional[dict]" = None) -> "Any":
-        headers = {"apikey": self._key}
-        if self._client is not None:
-            return await self._client.request(method, f"{self._base}{path}", json=json,
-                                              headers=headers)
-        async with build_async_client(timeout=self._timeout) as client:
-            return await client.request(method, f"{self._base}{path}", json=json, headers=headers)
+        """One call with the API key in its header. A call that cannot be made raises, and what it
+        raises never quotes the request (``cogno_gateway.failure``)."""
+        try:
+            headers = {"apikey": header_credential(self._key)}
+            if self._client is not None:
+                return await self._client.request(method, f"{self._base}{path}", json=json,
+                                                  headers=headers)
+            async with build_async_client(timeout=self._timeout) as client:
+                return await client.request(method, f"{self._base}{path}", json=json,
+                                            headers=headers)
+        except CALL_ERRORS as exc:
+            failed = without_text(exc)
+        raise failed
 
     async def connect(self, account: str, *, force: bool = False) -> WhatsAppConnection:
         instance = self._instance(account)

@@ -72,6 +72,7 @@ import functools
 import ipaddress
 import logging
 import os
+import re
 import socket
 import ssl
 import typing
@@ -132,13 +133,16 @@ CONNECT_TIMEOUT_ENV = "COGNO_HTTP_CONNECT_TIMEOUT"
 DEFAULT_CONNECT_TIMEOUT = 5.0
 
 #: The name in the error raised when no family connected. It travels in the exception MESSAGE
-#: rather than in a new exception class on purpose: ``cogno_gateway.telegram._error_detail``
-#: already reports ``str(exc) or type(exc).__name__`` for a transport failure in
-#: ``SendResult.error`` (the bot token masked; the log lines carry the class only), and httpx
-#: re-raises httpcore's exceptions as its own — a bespoke class would be flattened to
-#: ``ConnectError`` on the way up, while the message survives intact. One channel for the
-#: diagnosis, not two.
+#: rather than in a new exception class on purpose: ``cogno_gateway.failure.failure_detail``
+#: reports it in ``SendResult.error`` (the log lines carry the class only), and httpx re-raises
+#: httpcore's exceptions as its own — a bespoke class would be flattened to ``ConnectError`` on
+#: the way up, while the message survives intact. One channel for the diagnosis, not two.
 FAMILIES_EXHAUSTED = "ip_family_exhausted"
+
+#: The whole message :func:`_exhausted` writes, and nothing else: a family, the class that ended it.
+_FAMILY_WALK = re.compile(
+    rf"{FAMILIES_EXHAUSTED} \((?:no address resolved|(?:{IPV6}|{IPV4}): \w+"
+    rf"(?:; (?:{IPV6}|{IPV4}): \w+)*)\)")
 
 Resolved = typing.Sequence[typing.Tuple[int, str]]
 Resolver = typing.Callable[[str, int], typing.Awaitable[Resolved]]
@@ -249,6 +253,13 @@ def _exhausted(failures: typing.Sequence[tuple[str, BaseException]]) -> httpcore
     a tenant's own instance, and this string is surfaced in ``SendResult.error``."""
     detail = "; ".join(f"{family}: {type(exc).__name__}" for family, exc in failures)
     return httpcore.ConnectError(f"{FAMILIES_EXHAUSTED} ({detail or 'no address resolved'})")
+
+
+def is_family_walk(text: str) -> bool:
+    """Is ``text`` the message :func:`_exhausted` writes, from end to end? It is the one text of a
+    transport error that may be repeated as it is: it holds family names and exception classes, and
+    neither the host nor anything of the request."""
+    return _FAMILY_WALK.fullmatch(text) is not None
 
 
 async def _aclose_quietly(stream: httpcore.AsyncNetworkStream) -> None:

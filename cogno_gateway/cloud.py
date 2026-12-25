@@ -38,6 +38,8 @@ from typing import Mapping, Optional
 import httpx
 
 from cogno_gateway.chunker import split_message
+from cogno_gateway.credential import header_credential
+from cogno_gateway.failure import CALL_ERRORS, failure_detail, failure_status, without_text
 from cogno_gateway.markup import log_outbound_markup, to_channel_markup
 from cogno_gateway.net import build_async_client
 from cogno_gateway.retry import post_with_retry
@@ -92,8 +94,12 @@ class WhatsAppCloudChannel:
             else:
                 logger.warning("channel=whatsapp_cloud event=verify_open reason=no_secret_configured")
 
+    def _auth(self) -> dict:
+        """The header every call carries. Raises ``CredentialError`` when a header cannot carry the token."""
+        return {"Authorization": header_credential(self._cfg.token, scheme="Bearer")}
+
     def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self._cfg.token}", "Content-Type": "application/json"}
+        return {**self._auth(), "Content-Type": "application/json"}
 
     # ── verify ────────────────────────────────────────────────────────
     def verify(self, *, headers: Mapping[str, str], body: bytes) -> bool:
@@ -215,15 +221,19 @@ class WhatsAppCloudChannel:
 
     # ── fetch media (media-id → url → bytes) ──────────────────────────
     async def fetch_media(self, ref: MediaRef) -> bytes:
-        async with build_async_client(self._cfg) as client:
-            meta = await client.get(f"{self._base}/{ref.ref}", headers=self._headers())
-            meta.raise_for_status()
-            url = meta.json().get("url", "")
-            if not url:
-                raise GatewayError(f"Cloud API returned no media url for {ref.ref!r}")
-            dl = await client.get(url, headers={"Authorization": f"Bearer {self._cfg.token}"})
-            dl.raise_for_status()
-            return dl.content
+        try:
+            async with build_async_client(self._cfg) as client:
+                meta = await client.get(f"{self._base}/{ref.ref}", headers=self._headers())
+                meta.raise_for_status()
+                url = meta.json().get("url", "")
+                if not url:
+                    raise GatewayError(f"Cloud API returned no media url for {ref.ref!r}")
+                dl = await client.get(url, headers=self._auth())
+                dl.raise_for_status()
+                return dl.content
+        except CALL_ERRORS as exc:
+            failed = without_text(exc)
+        raise failed
 
     # ── send ──────────────────────────────────────────────────────────
     async def send_typing(self, recipient: str, *, recording: bool = False) -> bool:
@@ -302,10 +312,10 @@ class WhatsAppCloudChannel:
                     ids.append(await self._post(client, url, {
                         "messaging_product": "whatsapp", "to": recipient, "type": kind,
                         kind: {"link": m.url or m.ref, "caption": m.caption}}))
-            except httpx.HTTPError as exc:
-                logger.warning("channel=whatsapp_cloud event=send_failed sent=%d error=%s",
-                               len([i for i in ids if i]), exc)
-                return SendResult(ok=False, message_ids=ids, error=str(exc))
+            except CALL_ERRORS as exc:
+                logger.warning("channel=whatsapp_cloud event=send_failed sent=%d error=%s status=%s",
+                               len([i for i in ids if i]), type(exc).__name__, failure_status(exc))
+                return SendResult(ok=False, message_ids=ids, error=failure_detail(exc))
         sent = [i for i in ids if i]
         logger.debug("channel=whatsapp_cloud event=message_sent chunks=%d ok=true", len(sent))
         return SendResult(ok=True, message_ids=sent)
@@ -330,7 +340,7 @@ class WhatsAppCloudChannel:
         resp = await post_with_retry(
             "whatsapp_cloud", client,
             f"{self._base}/{self._phone_id}/media",
-            headers={"Authorization": f"Bearer {self._cfg.token}"},
+            headers=self._auth(),
             data={"messaging_product": "whatsapp", "type": mime},
             files={"file": (filename, data, mime)})
         return str(resp.json().get("id", ""))

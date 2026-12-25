@@ -60,8 +60,9 @@ msg = channel.parse_inbound(await request.json())
 #     gain.
 # An explicit `True`/`False` is HONOURED BY EVERY KIND: a deployment with no secret opts out with
 # `ChannelConfig(..., require_secret=False)`; a host that wants the web widget verified sets
-# `require_secret=True` on it. The verify() refusal line says how to opt out and never logs the
-# secret. (Internally the posture is read via `ChannelConfig.secret_required(default=...)`.)
+# `require_secret=True` on it. Only the literal `False` waives the check: an empty text or a `0` read
+# from a settings file keeps it closed. The verify() refusal line says how to opt out and never logs
+# the secret. (Internally the posture is read via `ChannelConfig.secret_required(default=...)`.)
 if msg is None:
     return 200                                  # echo / unsupported event — ignore
 
@@ -222,24 +223,34 @@ returned or logged.
 ```python
 from cogno_gateway import OutboundMessage, MediaRef
 
-await channel.send(msg.sender, OutboundMessage(text=reply_text))               # text (auto-chunked)
-await channel.send(msg.sender, OutboundMessage(audio=tts_bytes,                # voice note (vox TTS)
-                                               audio_format="opus"))
-await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/file.pdf",   # document
-                                                               mime="application/pdf",
-                                                               filename="report.pdf",
-                                                               caption="The report")]))
-await channel.send(msg.sender, OutboundMessage(media=[MediaRef(url="https://…/chart.png",  # visible image
-                                                               mime="image/png")]))
-await channel.send(msg.sender, OutboundMessage(reaction=Reaction("👍", msg.message_id)))
-await channel.send(msg.conversation_id,                                        # react in a GROUP
+async def deliver(channel, to, message) -> bool:
+    """`send` RETURNS a failure, it does not raise one: a reply whose `ok` nobody reads is lost in
+    silence. What to do about it (retry, tell somebody, keep it for later) is the host's."""
+    sent = await channel.send(to, message)
+    if not sent.ok:
+        log.warning("reply not delivered: %s", sent.error)      # never holds the credential
+    return sent.ok
+
+await deliver(channel, msg.sender, OutboundMessage(text=reply_text))            # text (auto-chunked)
+await deliver(channel, msg.sender, OutboundMessage(audio=tts_bytes,             # voice note (vox TTS)
+                                                   audio_format="opus"))
+await deliver(channel, msg.sender, OutboundMessage(media=[MediaRef(url="https://…/file.pdf",   # document
+                                                                   mime="application/pdf",
+                                                                   filename="report.pdf",
+                                                                   caption="The report")]))
+await deliver(channel, msg.sender, OutboundMessage(media=[MediaRef(url="https://…/chart.png",  # visible image
+                                                                   mime="image/png")]))
+await deliver(channel, msg.sender, OutboundMessage(reaction=Reaction("👍", msg.message_id)))
+await deliver(channel, msg.conversation_id,                                     # react in a GROUP
     OutboundMessage(reaction=Reaction("👍", msg.message_id,
                                       author=msg.author_raw or msg.author)))
 
 from cogno_gateway import Button                                                # quick-reply buttons
-await channel.send(msg.sender, OutboundMessage(text="Confirmar agendamento?",
+await deliver(channel, msg.sender, OutboundMessage(text="Confirmar agendamento?",
     buttons=[Button("confirm", "Sim ✅"), Button("cancel", "Não ❌")]))
 ```
+
+The examples below send through the same `deliver`.
 
 A `MediaRef` whose `mime` is in `cogno_gateway.IMAGE_MIMES` (`image/jpeg`, `image/png`) is sent as
 a **visible image** on every channel (Telegram `sendPhoto`, WhatsApp `sendMedia` with
@@ -314,7 +325,7 @@ reply should carry none.
 ```python
 from cogno_gateway import Mention
 tok = wa.mention_token(author_jid, "Ana")                       # "@5511999999999" on WhatsApp
-await wa.send(room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mention(author_jid, "Ana")]))
+await deliver(wa, room_jid, OutboundMessage(text=f"{tok} done ✅", mentions=[Mention(author_jid, "Ana")]))
 ```
 
 `Channel.mention_token` is the **single definition** of how a mention appears in a channel's text,
@@ -362,7 +373,7 @@ menu** (up to ~10 rows). Same tap-back contract (`INTERACTIVE` + `selection.id`)
 
 ```python
 from cogno_gateway import ListMenu, ListSection, Button
-await channel.send(msg.sender, OutboundMessage(text="Escolha um serviço:",
+await deliver(channel, msg.sender, OutboundMessage(text="Escolha um serviço:",
     list_menu=ListMenu(button="Ver serviços", sections=[ListSection("Serviços", [
         Button("corte", "Corte"), Button("barba", "Barba"),
         Button("mani", "Manicure"), Button("massa", "Massagem")])])))
@@ -373,6 +384,18 @@ await channel.send(msg.sender, OutboundMessage(text="Escolha um serviço:",
 `send` chunks long text (`split_message`, default 600 chars / 6 chunks — override
 via `ChannelConfig.max_chars`) and returns a `SendResult(ok, message_ids, error)`.
 A transport failure is returned (`ok=False`), not raised, so the host decides.
+`error` is the status and the exception's class (`502 HTTPStatusError`, `ReadTimeout`), never the
+exception's text, which may quote the request and its credential. On Telegram it is the provider's own
+wording, with the bot token masked. `fetch_media` RAISES instead: httpx's own classes, with
+`exc.response.status_code` where there was an answer and the same short message.
+
+**A credential no request can carry is `credential_invalid`, and nothing is sent.** Before there is a
+request, `cogno_gateway.credential` reads the channel's: a header takes printable ASCII with no space at
+either end (Evolution, the Cloud API), a URL takes the characters it writes unchanged (Telegram). A line
+break or a typographic quote pasted with the key is the usual case. `send` returns it as `error`,
+`send_typing` answers `False`, and `fetch_media` and the provisioner raise `CredentialError`, an
+`httpx.LocalProtocolError`. A host can ask the same question when the credential is SAVED, which is when
+somebody is there to correct it: `header_credential(key)` or `path_credential(token)`, which raise it.
 
 **Pacing a long PRIVATE reply's chunks (`ChunkPacing`, 0.1.27).** By default a reply's chunks all
 leave at once. A host can ask for a short human pause BETWEEN chunks, with the "typing…" indicator
@@ -542,10 +565,10 @@ the window (e.g. an appointment reminder) must use a pre-approved **template**:
 from cogno_gateway import OutboundMessage, Template
 
 # inside the window (the user just messaged) — free-form:
-await cloud.send(to, OutboundMessage(text="Confirmado para 3ª às 14h ✅"))
+await deliver(cloud, to, OutboundMessage(text="Confirmado para 3ª às 14h ✅"))
 
 # outside the window (proactive reminder) — pre-approved template:
-await cloud.send(to, OutboundMessage(template=Template(
+await deliver(cloud, to, OutboundMessage(template=Template(
     "appointment_reminder", lang="pt_BR", params=["3ª feira", "14h"])))
 ```
 
