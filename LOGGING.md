@@ -175,3 +175,22 @@ veja `cogno/core/logging.py` no host como referência.
 - O **payload bruto** do webhook vai em **DEBUG** (dev-only) e a **`apikey` da
   Evolution é redigida mesmo em DEBUG** — secret ≠ conteúdo de usuário; vazar
   credencial em log de dev ainda é inaceitável.
+
+## `rooms`
+
+The package logs at two levels: WARNING for a failure it recovered from, INFO for a fact somebody counts.
+No line holds a room, a person, a tenant or a piece of text: `error=` is the exception's class, `op=` and
+`book=` are closed words. `tests/unit/test_rooms_logging_catalogue.py` compares this table with the code.
+
+| Event | Level | Fields | When |
+| --- | --- | --- | --- |
+| `group_room_buffer_failed` | WARNING | `op` `error` | the room's buffer did not answer; the turn went on without it |
+| `group_room_digest_failed` | WARNING | `error` | the host's detector failed on one line of the room; it adds nothing |
+| `group_room_lock_timeout` | INFO | `waited_ms` | a call found its room busy and stayed silent; `none` is «not measured» |
+| `group_room_busy_record_failed` | WARNING | `book` `error` | one of the host's two books did not take the busy call |
+| `group_offtopic_store_failed` | WARNING | `op` `error` | the off-topic counter or the pause could not be read or written |
+| `group_author_muted` | INFO | — | the pause of a member of a room began |
+| `private_author_muted` | INFO | — | the pause of a contact in a private chat began |
+| `group_history_write_failed` | WARNING | `op` `error` | the long store did not take a line, or a purge of it failed |
+| `group_history_read_failed` | WARNING | `op` `error` | the long store could not be read; it is «not known», never zero |
+| `group_history_expired` | INFO | `count` | a sweep removed lines past their retention |
