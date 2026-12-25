@@ -437,12 +437,6 @@ PRIVACY_READ_S = 3.0
 BOT_LID_READ_S = PRIVACY_READ_S
 
 
-def _hear(task: "asyncio.Future[Any]") -> None:
-    """Take a late answer's exception, so that the event loop never reports it with its text."""
-    if not task.cancelled():
-        task.exception()
-
-
 async def _answer_within(probe: "Callable[[], Awaitable[Any]]", timeout: float) -> "tuple[str, Any]":
     """``("ok", answer)``, ``("read_failed", None)`` or ``("timeout", None)``. The wait is on a task and never
     ``wait_for``: a probe that swallows the cancel must not hold whoever asked. A ``timeout`` that is not a
@@ -450,22 +444,22 @@ async def _answer_within(probe: "Callable[[], Awaitable[Any]]", timeout: float) 
     limit = _number(timeout)
     if limit is None:
         return "timeout", None
-    try:
-        task = asyncio.ensure_future(probe())
-    except Exception:  # noqa: BLE001 — a probe that cannot even start is a failed read
-        return "read_failed", None
-    task.add_done_callback(_hear)
+
+    async def _asked() -> "tuple[str, Any]":
+        try:
+            return "ok", await probe()
+        except Exception:  # noqa: BLE001 — a probe that breaks, now or late, is a failed read and no text
+            return "read_failed", None
+
+    task = asyncio.ensure_future(_asked())
     try:
         done, _ = await asyncio.wait({task}, timeout=limit)
-    except asyncio.CancelledError:
-        task.cancel()                    # whoever asked is gone: do not leave the question running
-        raise
+    finally:
+        if not task.done():
+            task.cancel()                # late, or whoever asked is gone: do not leave the question running
     if task not in done:
-        task.cancel()
         return "timeout", None
-    if task.cancelled() or task.exception() is not None:
-        return "read_failed", None
-    return "ok", task.result()
+    return ("read_failed", None) if task.cancelled() else task.result()
 
 
 # ── can a Telegram bot hear the room ──────────────────────────────────────────────────────────
