@@ -642,7 +642,8 @@ START_REFUSALS = OPEN_REFUSALS | {"role", "disabled", "nobody_to_attend", "agent
 class StartOutcome:
     """``handoff`` is the row that was opened, or ``None`` and ``refused`` says why
     (:data:`START_REFUSALS`). ``agent`` and ``client`` are what became of the notice to each; the client's is
-    ``UNKNOWN`` when they were called out of the line before it was sent, and heard that instead. An active
+    ``UNKNOWN`` when they were called out of the line, or the conversation ended, before it was sent: they heard
+    that instead. An active
     row whose ``announced_at`` is ``None`` carries nothing yet: the notice to the attendant ended in doubt."""
 
     handoff: Optional[Handoff] = None
@@ -797,10 +798,8 @@ class HumanRelay:
         if recent:
             await self._say(send, agent_id, "recent_header", lang, courtesy=True, recent=recent)
         await self._carry(row, lines or [], send, lang)      # written while the attendant was being told
-        if row.status == QUEUED and await self.store.queued_by_client(tenant_id, client_id) is None:
-            return StartOutcome(row, agent=told, client=DeliveryState.UNKNOWN)
         key = "queued_client" if row.status == QUEUED or row.announced_at is None else "opening_client"
-        return StartOutcome(row, agent=told, client=await self._say(send, client_id, key, lang))
+        return StartOutcome(row, agent=told, client=await self._tell_contact(row, send, key, lang))
 
     # ── while it lasts ───────────────────────────────────────────────────────────────────────────
     async def in_handoff(self, tenant_id: str, sender_id: str) -> bool:
@@ -979,8 +978,20 @@ class HumanRelay:
         row, lines = await self._announced(row)
         if lines is not None:
             await self._carry(row, lines, send, lang)
-            await self._say(send, row.client_id, "promoted_client", lang)
+            await self._tell_contact(row, send, "promoted_client", lang)
+        elif await self.store.active_by_id(row.tenant_id, row.id) is None:
+            # It ended while the notice was on its way, and the goodbye may have been read before it.
+            await self._say(send, row.agent_id, "finished_agent", lang, client=row.client_label)
         return row
+
+    async def _tell_contact(self, row: Handoff, send: Sender, key: str, lang: str) -> DeliveryState:
+        """Tell the contact where they are, only while they are there: whoever moved them told them so, and
+        ``UNKNOWN`` says that it was somebody else."""
+        now = await (self.store.queued_by_client(row.tenant_id, row.client_id) if row.status == QUEUED
+                     else self.store.active_by_id(row.tenant_id, row.id))
+        if now is None or now.id != row.id or (now.announced_at is None) is not (row.announced_at is None):
+            return DeliveryState.UNKNOWN
+        return await self._say(send, row.client_id, key, lang)
 
     async def _from_attendant(self, row: Handoff, text: str, send: Sender,
                               language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
@@ -1072,7 +1083,8 @@ class HumanRelay:
         what the contact wrote while waiting, and the contact is told it is their turn. What the contact
         writes from the moment the notice was accepted is carried on its own, and may be read before those
         lines. After a doubt the row comes back with no ``announced_at``: nothing was carried, the contact was
-        told nothing, and the notice is said again.
+        told nothing, and the notice is said again. A contact whose conversation ended meanwhile is not told
+        that it is their turn.
 
         When the notice certainly did not reach the attendant, the conversation is closed and the contact is
         told that nobody could attend them: an attendant who does not know it is open would write to the
@@ -1083,7 +1095,8 @@ class HumanRelay:
                 continue                                     # another worker has it, or it is gone
             told = await self._say(send, agent_id, "promoted", lang, client=row.client_label)
             if told is DeliveryState.NOT_SENT:
-                await self.store.finish(tenant_id, row.id, status=UNREACHABLE)
+                if not await self.store.finish(tenant_id, row.id, status=UNREACHABLE):
+                    return None                              # whoever ended it told them
                 name = await self.wording.assistant(assistant_name, lang or self.wording.fallback_lang)
                 await self._goodbye(send, row, "queue_expired_client", "queue_expired_client_paused", lang,
                                     name, await self._is_paused(paused, tenant_id))

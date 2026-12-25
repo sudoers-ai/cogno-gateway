@@ -453,6 +453,66 @@ async def test_the_option_lets_the_error_of_a_line_out_and_what_was_left_is_coun
         assert "kept=2 of=3" in caplog.text and rig.said()[-1] == ("Sable", LINES[0])
 
 
+async def test_a_contact_whose_conversation_ended_is_not_told_it_is_their_turn():
+    """The attendant ended it while the lines were on their way, or right after the notice."""
+    rig = Rig()
+
+    async def ends(waiting):
+        await rig.relay_of.finish(waiting, send=rig.send)
+        return S.SENT
+    said, _ = await two_called(rig, S.SENT)
+    assert said[-1] == "promoted_client"
+    rig = Rig()
+    said, _ = await two_called(rig, ends)
+    assert "finished_client|Bot" in said and "promoted_client" not in said
+    rig = Rig()
+
+    async def quick(to, text):
+        if text.startswith("recent_header"):
+            assert (await rig.write("Sable", "finish")).kind == "finished"
+        return await rig.send(to, text)
+    outcome = await rig.start(send=quick, recent="r")
+    assert (outcome.agent, outcome.client) == (S.SENT, S.UNKNOWN)
+    assert [t for to, t in rig.said() if to == "cli"] == ["finished_client|Bot"]
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+async def test_a_conversation_that_ends_while_its_notice_is_on_its_way(arrives):
+    """Ended from a panel. The notice is read after the goodbye, so what is over is said last; and the
+    contact hears one goodbye, whether the notice went or not."""
+    rig = Rig()
+    row = (await rig.start()).handoff
+    waiting = (await rig.start("two")).handoff
+    await rig.write("two", "a")
+    rig.said()
+
+    async def slow(to, text):
+        if text.startswith("promoted|"):
+            await rig.relay_of.finish(waiting, send=rig.send)
+            if not arrives:
+                raise REFUSED
+        return await rig.send(to, text)
+    await rig.relay_of.finish(row, send=slow)
+    said = rig.said()[2:]
+    assert [t for to, t in said if to == "two"] == ["finished_client|Bot"]
+    assert [t for to, t in said if to == "Sable"] == (
+        ["finished_agent|Two", "promoted|Two", "finished_agent|Two"] if arrives else ["finished_agent|Two"])
+
+
+async def test_a_notice_somebody_else_got_through_is_followed_up_once():
+    """The first caller was slow, and the notice was said again meanwhile."""
+    rig = Rig()
+
+    async def slow(to, text):
+        if text.startswith("opening|"):
+            rig.now += 60
+            assert (await rig.expire(idle_ttl_s=None)).called == 1
+        return await rig.send(to, text)
+    outcome = await rig.start(send=slow)
+    assert outcome.client is S.UNKNOWN
+    assert rig.said() == [("Sable", "promoted|Cli"), ("cli", "promoted_client"), ("Sable", "opening|Cli")]
+
+
 async def called_while_writing(rig, moment):
     """A contact in line writes, and is called right after ``moment``, one of the calls of the store."""
     row = (await rig.start()).handoff
