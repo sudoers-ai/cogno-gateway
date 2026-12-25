@@ -20,6 +20,7 @@ S = DeliveryState
 SECRET = "the secret words"
 REFUSED, LOST = httpx.ConnectError(SECRET), httpx.ReadTimeout(SECRET)
 ROLES = HandoffRoles(contacts=frozenset({"CLIENT"}), staff=frozenset({"SELLER", "OWNER"}))
+REASONS = frozenset({"asked", "gave_up"})
 TIMES = HandoffTimes(reminder_default=4, reminder_max=30, idle_default=15, idle_min=3, idle_max=90)
 
 
@@ -50,11 +51,11 @@ class Meeting(InMemoryHandoffStore):
 
 
 class Rig:
-    def __init__(self, *, options=RelayOptions(), commands=RelayCommands(), store=None, **more):
+    def __init__(self, *, options=RelayOptions(), commands=RelayCommands(), store=None, reasons=REASONS, **more):
         self.now, self.sent, self.answers = 1000.0, [], {}
         self.store = store or Meeting(clock=lambda: self.now)
         self.relay_of = HumanRelay(self.store, wording=Wording(short, "en", {"en": "Bot", "eo": "Roboto"}),
-                                   roles=ROLES, times=TIMES, commands=commands, options=options,
+                                   roles=ROLES, times=TIMES, commands=commands, options=options, reasons=reasons,
                                    digest=lambda v: "sha", clock=lambda: self.now, **more)
 
     async def send(self, to, text):
@@ -114,6 +115,20 @@ async def test_only_a_listed_contact_is_handed_to_a_person(role, caplog):
     token = "refused_role:" + (known if known in ("SELLER", "OWNER") else "UNKNOWN")
     assert f"event=relay_role_refused token={token} reason=asked" in caplog.text
     assert "DROP" not in caplog.text
+
+
+async def test_the_reason_in_a_line_is_one_the_host_wrote_in_its_code(caplog):
+    """One plain word is also what a person's name looks like."""
+    with caplog.at_level(logging.INFO):
+        for reason in ("Quill", "quill", "asked", " GAVE_UP ", "", None, "quill called"):
+            await Rig().start(client_role="SELLER", reason=reason)
+        closed = Rig(reasons=frozenset())
+        await closed.start(client_role="SELLER", reason="asked")
+    said = [r.getMessage().split("reason=")[1].split()[0] for r in caplog.records]
+    assert said == ["other", "other", "asked", "gave_up", "-", "-", "other", "other"]
+    for bad in (frozenset({"Quill Umber"}), frozenset({"a b"}), frozenset({""}), {"asked"}, ["asked"], None):
+        with pytest.raises(ValueError):
+            Rig(reasons=bad)
 
 
 def test_an_unknown_role_is_a_contact_only_by_the_literal_option():

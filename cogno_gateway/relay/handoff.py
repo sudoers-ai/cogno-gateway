@@ -56,7 +56,7 @@ from typing import (Any, Awaitable, Callable, Mapping, Optional, Protocol, Seque
 from uuid import uuid4
 
 from cogno_gateway.failure import failure_status, without_text
-from cogno_gateway.relay._log import Digest, digest_of, word_of
+from cogno_gateway.relay._log import Digest, closed_set, digest_of, word_in
 from cogno_gateway.relay.delivery import DeliveryState, state_of, state_of_failure
 from cogno_gateway.relay.wording import Wording
 
@@ -687,10 +687,15 @@ class HumanRelay:
     """The relay of one deployment, over one :class:`HandoffStore`.
 
     Every method takes the ``send`` of the company it is about: the host routes each recipient to the channel
-    THEY live on, which may not be the other one's."""
+    THEY live on, which may not be the other one's.
+
+    ``reasons`` is the closed set of the reasons this host opens a handoff for, as words of its code. The
+    ``reason`` of :meth:`start` is written in a log line only when it is one of them, and as ``other``
+    otherwise: without the set, always."""
 
     def __init__(self, store: HandoffStore, *, wording: Wording, roles: HandoffRoles, times: HandoffTimes,
                  commands: RelayCommands = RelayCommands(), options: RelayOptions = RelayOptions(),
+                 reasons: "frozenset[str]" = frozenset(),
                  digest: Optional[Digest] = None, clock: Callable[[], float] = time.time) -> None:
         self.store = store
         self.wording = wording
@@ -698,6 +703,7 @@ class HumanRelay:
         self.times = times
         self.commands = commands
         self.options = options
+        self._reasons = closed_set(reasons)
         self._digest = digest
         self._clock = clock
 
@@ -716,7 +722,7 @@ class HumanRelay:
         ``agent_unreachable``: the agent goes on, and the host chooses the words."""
         if not self.roles.may_hand_off(client_role):
             logger.info("event=relay_role_refused token=%s reason=%s tenant_sha=%s",
-                        self.roles.refusal_token(client_role), word_of(reason), self._sha(tenant_id))
+                        self.roles.refusal_token(client_role), word_in(reason, self._reasons), self._sha(tenant_id))
             return StartOutcome(refused="role")
         if enabled is not True:
             return StartOutcome(refused="disabled")

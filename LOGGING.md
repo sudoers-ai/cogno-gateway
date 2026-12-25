@@ -195,8 +195,10 @@ veja `cogno/core/logging.py` no host como referência.
 
 What this sub-package sends is not the reply of a turn, so its lines are few and one per message at most.
 `tenant_sha=` and `to_sha=` are what the host's `digest` makes of an id, and `-` without one. An exception
-goes by its class. A message, a name, an address or a transcript never go in, and a word a caller chose
-(`reason=`, `provider=`, `channel=`) is written only when it is one plain lower-case word, `other` if not.
+goes by its class. A message, a name, an address or a transcript never go in. `reason=` takes a value of a
+CLOSED set, written in code: `notifier.REASONS`, or the `reasons` the host builds its `HumanRelay` with, and
+`other` for anything else. `provider=` and `channel=` are the names code gives an adapter, written only when
+they are one plain lower-case word.
 `tests/unit/test_relay_logging.py` compares this list with the code.
 
 - **WARNING `event=notice_not_sent`**, with `state=not_sent|unknown`, `reason=` (a word of
@@ -212,7 +214,7 @@ goes by its class. A message, a name, an address or a transcript never go in, an
   the contact it was addressed to. **WARNING `event=preferred_channel_down`**: the preferred channel
   certainly delivered nothing, and the other one is tried.
 - **INFO `event=relay_role_refused`**, with `token=` (the role the decision used, from a closed set) and
-  `reason=`: no person was called, because the role is not a contact's.
+  `reason=` (one of the host's `reasons`, or `other`): no person was called, because the role is not a contact's.
 - **WARNING `event=relay_send_failed`**, with `to=agent|client`, `state=` and `error=`: one message of a
   handoff that did not arrive, or may not have. **WARNING `event=relay_hook_failed`**, with `hook=` and
   `error=`: a reader or a hook of the host failed, and the handoff went on without it.

@@ -22,9 +22,27 @@ def digest_of(digest: Optional[Digest], value: Any) -> str:
         return "-"
 
 
+def word_in(value: Any, known: "frozenset[str]") -> str:
+    """``value`` when it is one of ``known``, a set written in code, ``-`` when there is none and ``other``
+    for anything else. What a person may have typed is written this way or not at all: a name is one plain
+    word too."""
+    text = str(value or "").strip().lower()
+    if not text:
+        return "-"
+    return text if text in known else "other"
+
+
+def closed_set(words: "frozenset[str]") -> "frozenset[str]":
+    """``words``, each checked to be one plain word a line can carry."""
+    if not isinstance(words, frozenset) or not all(isinstance(w, str) and _WORD.fullmatch(w) for w in words):
+        raise ValueError("a closed set for the log is a frozenset of lower-case words of a code")
+    return words
+
+
 def word_of(value: Any) -> str:
-    """``value`` when it is one plain lower-case word of a code (a provider, a reason), ``-`` when there
-    is none and ``other`` for anything else: a sentence, a phone number and an e-mail never pass."""
+    """The name a piece of CODE goes by (an adapter, a provider) when it is one plain lower-case word, ``-``
+    when there is none and ``other`` for anything else: a sentence, a phone number and an e-mail never pass.
+    A person's name would, so what a person may have typed goes by :func:`word_in`."""
     text = str(value or "").strip().lower()
     if not text:
         return "-"
