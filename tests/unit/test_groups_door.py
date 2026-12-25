@@ -7,8 +7,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from collections import namedtuple
 from decimal import Decimal
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -157,6 +158,56 @@ def test_the_personas_no_room_may_run():
         assert is_admin_class("GUIDE", SimpleNamespace(admin_only=unsure), admin_personas=admin) is True
     for unreadable in (None, "KEEPER", 5):
         assert is_admin_class("GUIDE", admin_personas=unreadable) is True
+
+
+class _Row:
+    """A driver's row: read by its keys, and neither a dictionary nor an object with the columns on it."""
+
+    def __init__(self, **columns):
+        self._columns = columns
+
+    def keys(self):
+        return list(self._columns)
+
+    def __getitem__(self, name):
+        return self._columns[name]
+
+
+class _Broken:
+    @property
+    def admin_only(self):
+        raise RuntimeError("the catalogue is down")
+
+
+class _BrokenRow(_Row):
+    def __getitem__(self, name):
+        raise RuntimeError("the catalogue is down")
+
+
+@pytest.mark.parametrize("entry", [dict, _Row, MappingProxyType, SimpleNamespace],
+                         ids=["dictionary", "row", "read-only-mapping", "object"])
+def test_an_entry_is_read_by_its_key_or_by_its_attribute(entry):
+    def told(**fields):
+        spec = entry(fields) if entry is MappingProxyType else entry(**fields)
+        return is_admin_class("GUIDE", spec, admin_personas={"KEEPER"})
+    assert told(admin_only=True) is True
+    assert told(admin_only=False) is False and told(label="Guide") is False and told() is False
+    for unsure in (None, 1, 0, "false", ""):
+        assert told(admin_only=unsure) is True, unsure
+
+
+@pytest.mark.parametrize("entry", ["admin_only", "", b"x", 0, 5, 1.5, True, False, ["admin_only"], ("x",), {"x"},
+                                   frozenset(), _Broken(), _BrokenRow(admin_only=False)],
+                         ids=["text", "empty-text", "bytes", "zero", "number", "fraction", "true", "false", "list",
+                              "tuple", "set", "frozen-set", "raises", "row-raises"])
+def test_an_entry_nobody_can_read_keeps_its_persona_out_of_the_rooms(entry):
+    assert is_admin_class("GUIDE", entry, admin_personas=()) is True
+
+
+def test_an_entry_that_is_a_named_tuple_is_read_by_its_field():
+    entry = namedtuple("Entry", "label admin_only")
+    assert is_admin_class("GUIDE", entry("Guide", False), admin_personas=()) is False
+    assert is_admin_class("GUIDE", entry("Guide", True), admin_personas=()) is True
 
 
 # ── the door ──────────────────────────────────────────────────────────────────────────────────

@@ -128,11 +128,29 @@ def author_marks_allow(identity: Any, persona_id: str, *, unmarked_reaches_any: 
     return target in marks if marks else unmarked_reaches_any is True
 
 
+_ABSENT = object()
+#: Values that are no catalogue entry: whoever passed one has nothing to say about the persona.
+_NO_ENTRY = (str, bytes, int, float, list, tuple, set, frozenset)
+
+
+def _admin_only(spec: Any) -> bool:
+    """``admin_only`` of a catalogue entry: an object's attribute, or the key of a mapping or of a driver's row.
+    Not there is no; anything but the literal ``False`` is yes, and so is an entry that cannot be read."""
+    try:
+        said = getattr(spec, "admin_only", _ABSENT)
+        if said is _ABSENT and hasattr(spec, "keys"):
+            said = spec["admin_only"] if "admin_only" in spec.keys() else False
+    except Exception:  # noqa: BLE001 — a rule nobody can read is the stricter one
+        return True
+    return isinstance(spec, _NO_ENTRY) if said is _ABSENT else said is not False
+
+
 def is_admin_class(persona_id: str, spec: Any = None, *, admin_personas: "Iterable[str]") -> bool:
-    """Is this persona one no room may run? By its own catalogue entry, whose ``admin_only`` leaves it out
-    only when it is absent or the literal ``False``, or by its id, in ``admin_personas`` whatever its case. An
-    ``admin_personas`` that cannot be read makes every persona one of them."""
-    if spec is not None and getattr(spec, "admin_only", False) is not False:
+    """Is this persona one no room may run? By its own catalogue entry, an object or a mapping, whose
+    ``admin_only`` leaves it out only when it is absent or the literal ``False``, or by its id, in
+    ``admin_personas`` whatever its case. An entry or an ``admin_personas`` that cannot be read makes the
+    persona one of them."""
+    if spec is not None and _admin_only(spec):
         return True
     ids = _marks(admin_personas)
     return ids is None or str(persona_id or "").strip().upper() in ids
