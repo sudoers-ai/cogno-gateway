@@ -27,6 +27,11 @@ limit of zero would erase the store.
 :class:`RoomPurgeError`, naming which; every store is tried before that. Nothing here reports a purge that
 failed as one that found nothing.
 
+**What was erased does not come back.** Only a message the buffer had not seen is written here, and the
+buffer remembers its id (never its text) past the purge of a person or of a room
+(:meth:`~cogno_gateway.rooms.buffer.RoomBuffer.claim`): a provider that delivers it again adds nothing to
+either store, for ``RoomLimits.lines_ttl_s`` from the first delivery.
+
 **Logging.** One line per write or read that failed, with the operation and the exception's class; one per
 sweep that removed something, with the count. Never a line, a room, an author or a number.
 """
@@ -494,9 +499,10 @@ class InMemoryGroupHistoryStore:
 class KeepingRoomBuffer:
     """A :class:`~cogno_gateway.rooms.buffer.RoomBuffer` that ALSO feeds the long store.
 
-    * :meth:`append` asks ``inner`` first and returns ITS answer; then, only while ``enabled()`` is the
-      literal ``True``, it writes the line to ``history``. A line with no text keeps nothing. A write that
-      fails is logged and changes nothing: the turn never pays for the long store.
+    * :meth:`append` asks ``inner`` first and returns ITS answer; then, only for a line ``inner`` kept and
+      only while ``enabled()`` is the literal ``True``, it writes the line to ``history``: a redelivery is
+      not a second chance, or it would bring back what was purged in between. A line with no text keeps
+      nothing. A write that fails is logged and changes nothing: the turn never pays for the long store.
     * the three ``purge_*`` try BOTH stores, always, whatever the switches say: a line kept while they were
       on must not be orphaned once they are off. Each returns ``inner``'s count.
       A store that failed is raised as :class:`RoomPurgeError`, after the other was tried.
@@ -534,21 +540,28 @@ class KeepingRoomBuffer:
                         author_user_id: str, author_kind: str, text: str,
                         answered_user_id: str = "") -> None:
         """Write one line STRAIGHT to the long store, past the room's buffer, under the same switches and
-        the same masking. Never raises."""
+        the same masking. Never raises.
+
+        The buffer hears only the message's id: a line whose claim was already taken is a redelivery and is
+        not written, and neither is one whose claim could not be asked for. The bot's own line takes none:
+        its sends are nobody's to redeliver, and :func:`~cogno_gateway.rooms.helpers.record_bot_send` may
+        have claimed the same id."""
         if not self.keeping():
             return
         try:
-            await self._store.keep(HistoryLine(
+            row = HistoryLine(
                 tenant_id=tenant_id, group_id=group_id, message_id=str(message_id or ""),
                 channel=channel_name(channel), author_user_id=str(author_user_id), author_kind=author_kind,
                 text=masked_text(text, redact=self._redact, max_chars=self._max), at=self._clock(),
-                answered_user_id=str(answered_user_id or "")))
+                answered_user_id=str(answered_user_id or ""))
+            if author_kind == AUTHOR_BOT or await self._inner.claim(tenant_id, channel, group_id, row.message_id):
+                await self._store.keep(row)
         except Exception as exc:  # noqa: BLE001 — the long store never costs what already happened
             _write_failed("keep", type(exc).__name__)
 
     async def append(self, tenant_id: str, channel: str, room: str, line: RoomLine) -> bool:
         kept = await self._inner.append(tenant_id, channel, room, line)
-        if self.keeping():
+        if kept and self.keeping():
             try:
                 row = line_from_room(tenant_id, channel, room, line, redact=self._redact,
                                      max_chars=self._max, clock=self._clock)
@@ -585,6 +598,9 @@ class KeepingRoomBuffer:
         return await self._purge_both("purge_tenant", tenant_id)
 
     # ── inner's ──────────────────────────────────────────────────────────────────────────────────
+    async def claim(self, tenant_id: str, channel: str, room: str, message_id: str) -> bool:
+        return await self._inner.claim(tenant_id, channel, room, message_id)
+
     async def recent(self, tenant_id: str, channel: str, room: str, *,
                      limit: "Optional[int]" = None) -> "list[RoomLine]":
         return await self._inner.recent(tenant_id, channel, room, limit=limit)

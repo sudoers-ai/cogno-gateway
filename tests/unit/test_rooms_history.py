@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from cogno_gateway.rooms.buffer import InMemoryRoomBuffer, RoomBuffer, RoomLine
+from cogno_gateway.rooms.buffer import InMemoryRoomBuffer, RedisRoomBuffer, RoomBuffer, RoomLine
+from cogno_gateway.rooms.helpers import record_bot_send
 from cogno_gateway.rooms.history import (
     AUTHOR_BOT,
     AUTHOR_MEMBER,
@@ -39,8 +40,9 @@ from cogno_gateway.rooms.history import (
     set_room_history,
 )
 from cogno_gateway.rooms.keys import RoomKeyError
+from cogno_gateway.types import SendResult
 
-from tests.unit.rooms_fakes import LIMITS, Clock, bot, digits_only, member, room_keys
+from tests.unit.rooms_fakes import LIMITS, Clock, FakeRedis, bot, digits_only, member, room_keys
 
 HERE = ("acme", "telegram", "r1")
 ROOM = HERE
@@ -517,8 +519,58 @@ async def test_a_purge_reaches_both_stores_and_says_when_one_did_not(caplog, op,
         await getattr(w.buf, op)(*ids)
 
 
+ERASED_BY = {"purge_author": ("acme", "eva"), "purge_room": ("acme", "r1")}
+
+
+@pytest.mark.parametrize("over", ["memory", "redis"])
+@pytest.mark.parametrize("door", ["append", "dropped"])
+@pytest.mark.parametrize("op", list(ERASED_BY))
+async def test_a_redelivery_after_a_purge_brings_nothing_back(op, door, over):
+    w = World()
+    if over == "redis":
+        inner = RedisRoomBuffer(FakeRedis(w.clock), keys=room_keys(), limits=LIMITS, clock=w.clock)
+        w.inner = w.buf._inner = inner
+    w.store.set_person("acme", "eva", "Eva")
+
+    async def deliver(message_id="m1"):
+        if door == "append":
+            return await w.buf.append(*HERE, member(message_id, "eva", "the text", ts=w.clock.now))
+        return await keep_dropped_author(w.buf, tenant_id="acme", channel="telegram", group_id="r1",
+                                         message_id=message_id, author_user_id="eva",
+                                         author_kind=AUTHOR_UNREGISTERED, text="the text")
+
+    await deliver()
+    await deliver()
+    assert texts(w.store) == ["the text"]
+    await getattr(w.buf, op)(*ERASED_BY[op])
+    for _ in range(3):
+        w.clock.now += LIMITS.lines_ttl_s // 4
+        await deliver()
+    assert texts(w.store) == [] and await w.inner.recent(*HERE) == []
+    await deliver("m2")                                          # what they say next is theirs to keep
+    assert texts(w.store) == ["the text"]
+
+
+async def test_the_bots_own_line_is_stored_whatever_the_buffer_claimed():
+    """An audio leaves its id in the buffer, with no text, and its words only here."""
+    w = World()
+    await record_bot_send(w.buf, *HERE, sent=SendResult(True, ["9"]), text="", bot_label="b", clock=w.clock)
+    await keep_bot_line(w.buf, tenant_id="acme", channel="telegram", group_id="r1", message_id="bot:9",
+                        text="[audio] hi")
+    assert texts(w.store) == ["[audio] hi"]
+
+
+async def test_a_line_whose_claim_nobody_can_ask_for_is_not_kept(caplog):
+    w = World()
+    w.buf._inner = Broken()
+    await keep_dropped_author(w.buf, tenant_id="acme", channel="telegram", group_id="r1", message_id="m1",
+                              author_user_id="eva", author_kind=AUTHOR_UNREGISTERED, text="the text")
+    assert texts(w.store) == [] and "op=keep error=ConnectionError" in caplog.text
+
+
 async def test_every_other_method_is_the_inner_buffers():
     w = World()
+    assert await w.buf.claim(*HERE, "m0") and not await w.inner.claim(*HERE, "m0")
     await w.buf.append(*HERE, bot("9"))
     assert await w.buf.recent(*HERE, limit=1) == await w.inner.recent(*HERE)
     assert await w.buf.is_bot_message(*HERE, "9") and await w.buf.bot_sent_within(*HERE, 5)

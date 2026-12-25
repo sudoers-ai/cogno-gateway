@@ -143,6 +143,20 @@ async def test_a_message_is_kept_once_and_so_is_every_chunk_of_a_reply(world):
     assert len(await buf.recent(*HERE)) == 2
 
 
+async def test_a_claim_with_no_line_is_the_same_claim(world):
+    w = world()
+    assert await w.buf.claim(*HERE, "m1") and not await w.buf.claim(*HERE, "m1")
+    assert not await w.buf.append(*HERE, member("m1", "ana")) and await w.buf.recent(*HERE) == []
+    assert await w.buf.append(*HERE, member("m2", "ana")) and not await w.buf.claim(*HERE, "m2")
+    for other in (("globex", *HERE[1:]), ("acme", "whatsapp", "r1"), ("acme", "telegram", "r2")):
+        assert await w.buf.claim(*other, "m1")
+    await w.buf.purge_author("acme", "ana")
+    await w.buf.purge_room("acme", "r1")
+    assert not await w.buf.claim(*HERE, "m2")
+    w.clock.now += LIMITS.lines_ttl_s
+    assert await w.buf.claim(*HERE, "m1")
+
+
 async def test_the_text_is_cut_at_the_buffers_ceiling(world):
     buf = world(line_chars=4).buf
     await buf.append(*HERE, member("m", "ana", "abcdef"))

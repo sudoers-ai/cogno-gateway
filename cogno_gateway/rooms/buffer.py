@@ -10,7 +10,10 @@ cogno_gateway.rooms.buffer — the room's recent messages: short, ephemeral, rea
   :mod:`cogno_gateway.rooms.history`, and it is a different object.
 * **Exactly once per message.** A message is appended under its provider id with an atomic claim, so a
   redelivery adds nothing. A long reply sent in several chunks is ONE line that carries every chunk's
-  id in ``bot_ids``, and claims them all.
+  id in ``bot_ids``, and claims them all. A claim holds no text and lives ``RoomLimits.lines_ttl_s`` from
+  the FIRST delivery, whatever is purged meanwhile: it is what keeps a redelivery of an erased message from
+  bringing it back. Later than that, a redelivery is a new message, so that span is no shorter than the
+  time your provider keeps redelivering.
 * **The bot's own sent ids, apart from the lines.** «Is this quoted message one of mine?» is asked long
   after the line left the context, so every bot line also leaves its ids in a memory that holds ONLY
   ids, each for ``RoomLimits.bot_ids_ttl_s`` from its own send. Only a line the host marked
@@ -162,6 +165,12 @@ class RoomBuffer(Protocol):
         there."""
         ...
 
+    async def claim(self, tenant_id: str, channel: str, room: str, message_id: str) -> bool:
+        """Take the once-only claim of a message and keep NO line: for one the room's context does not hear
+        and the host still stores somewhere else. ``False`` when that message was already here, by either
+        door, and also after its line was purged."""
+        ...
+
     async def recent(self, tenant_id: str, channel: str, room: str, *,
                      limit: "Optional[int]" = None) -> "list[RoomLine]":
         """The newest ``limit`` lines, oldest first (``None``: as many as the room keeps)."""
@@ -182,11 +191,12 @@ class RoomBuffer(Protocol):
         ...
 
     async def purge_room(self, tenant_id: str, room: str) -> int:
-        """One room, on every channel, in every family that has a room."""
+        """One room, on every channel, in every family that has a room. The claims stay."""
         ...
 
     async def purge_tenant(self, tenant_id: str) -> int:
-        """Every key of the tenant, in every family."""
+        """Every key of the tenant, in every family: for a tenant that leaves. Its claims go too, so what
+        its provider still redelivers would be new again."""
         ...
 
     async def note_offtopic(self, tenant_id: str, channel: str, room: str, author_id: str) -> int:
@@ -316,16 +326,24 @@ class InMemoryRoomBuffer:
         while len(mine) > self._limits.bot_ids:
             del mine[next(iter(mine))]              # the ceiling drops the OLDEST
 
+    def _take(self, key: str, ids: "list[str]", now: float) -> bool:
+        if any((key, i) in self._claims for i in ids):
+            return False
+        for i in ids:
+            self._claims[(key, i)] = now
+        return True
+
+    async def claim(self, tenant_id: str, channel: str, room: str, message_id: str) -> bool:
+        return self._take(self._keys.lines(tenant_id, channel, room), [message_id], self._now())
+
     async def append(self, tenant_id: str, channel: str, room: str, line: RoomLine) -> bool:
         line = _bounded(line, self._limits)
         now = self._now()
         key = self._keys.lines(tenant_id, channel, room)
         # The line is kept by the call that finds EVERY one of its ids free, and then holds them all.
         ids = _line_ids(line)
-        if any((key, i) in self._claims for i in ids):
+        if not self._take(key, ids, now):
             return False
-        for i in ids:
-            self._claims[(key, i)] = now
         _at, lines = self._rooms.get(key, (now, []))
         self._rooms[key] = (now, (lines + [line])[-self._limits.lines:])
         if line.from_bot is True:
@@ -484,6 +502,10 @@ class RedisRoomBuffer:
             pipe.expire(key, ttl_s)
         return list(await pipe.execute())
 
+    async def claim(self, tenant_id: str, channel: str, room: str, message_id: str) -> bool:
+        return bool(await self._r.set(self._keys.claim(tenant_id, channel, room, message_id), "1", nx=True,
+                                      ex=self._limits.lines_ttl_s))
+
     async def append(self, tenant_id: str, channel: str, room: str, line: RoomLine) -> bool:
         line = _bounded(line, self._limits)
         payload = json.dumps(asdict(line), ensure_ascii=False)
@@ -492,12 +514,10 @@ class RedisRoomBuffer:
         # The FIRST id gates the push; the sibling chunks are claimed too, so a redelivery of any chunk
         # adds nothing.
         ids = _line_ids(line)
-        if not await self._r.set(self._keys.claim(tenant_id, channel, room, ids[0]), "1", nx=True,
-                                 ex=limits.lines_ttl_s):
+        if not await self.claim(tenant_id, channel, room, ids[0]):
             return False
         for bid in ids[1:]:
-            await self._r.set(self._keys.claim(tenant_id, channel, room, bid), "1", nx=True,
-                              ex=limits.lines_ttl_s)
+            await self.claim(tenant_id, channel, room, bid)
         writes: "list[tuple[str, int, list[tuple[Any, ...]]]]" = [
             (key, limits.lines_ttl_s, [("rpush", payload), ("ltrim", -limits.lines, -1)])]
         if line.from_bot is True:
