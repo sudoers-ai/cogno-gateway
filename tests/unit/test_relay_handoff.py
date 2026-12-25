@@ -1416,6 +1416,34 @@ async def test_a_reminder_that_did_not_go_is_tried_again_and_one_in_doubt_is_not
     assert (await rig.remind()).changed == 0 and rig.said() == []
 
 
+@pytest.mark.parametrize("option", [False, True])
+@pytest.mark.parametrize("meanwhile", ["finish", "I am here"])
+async def test_a_late_reminder_never_names_somebody_the_attendant_left(meanwhile, option):
+    """The channel of the first company takes long, and the attendant of the second goes on meanwhile."""
+    rig = Rig(options=RelayOptions(mark_reminder_after_sending=option))
+    await rig.start("first", agent="Umber", tenant_id="globex")
+    row = (await rig.start()).handoff
+    rig.now += 1
+    await rig.start("two")
+    rig.now += 500
+
+    async def slow(to, text):
+        await rig.write("Sable", meanwhile)
+        rig.said()
+        return S.SENT
+
+    async def send_for(tenant_id):
+        return slow if tenant_id == "globex" else rig.send
+    assert (await rig.remind(send_for=send_for)).changed == 1
+    assert not [t for _, t in rig.said() if t.startswith("reminder")]
+    if meanwhile == "finish":
+        assert (await rig.store.active_by_agent("acme", "Sable")).client_id == "two"
+        return
+    assert (SYSTEM_REMINDER, "") not in await rig.store.messages("acme", row.id)
+    rig.now += 500                                                        # silent again: now it is time
+    assert (await rig.remind()).changed == 1 and rig.said() == [("Sable", "reminder|Cli")]
+
+
 async def test_a_store_that_answers_more_than_it_was_asked_reminds_nobody_in_line():
     rig = Rig()
     await rig.start()

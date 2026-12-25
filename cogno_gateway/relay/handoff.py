@@ -1204,7 +1204,8 @@ class HumanRelay:
         ``remind_after_s`` is the clock without ``times_for``, the default of :class:`HandoffTimes` when it
         is not said.
 
-        The mark comes before the send, so two passes never remind twice. When the message certainly did not
+        The conversation is read again right before the reminder: one that ended meanwhile, or in which somebody
+        wrote, is not spoken of. The mark comes before the send, so two passes never remind twice. When the message certainly did not
         go the mark is taken back, and the next pass tries again; when nobody knows, it stays."""
         t = self._now(now)
         after = _ttl(remind_after_s) or self.times.reminder_default * 60
@@ -1225,6 +1226,13 @@ class HumanRelay:
             lang = await self.wording.language(_of(language_for, row.tenant_id))
             late = self.options.mark_reminder_after_sending is True
             if not late and not await self.store.mark_reminded(row.tenant_id, row.id):
+                continue
+            # The rows were read before the clocks, the channel and the reminders of the others: this one may
+            # have ended since, and the attendant be with somebody else.
+            still = await self.store.active_by_id(row.tenant_id, row.id)
+            if still is None or still.last_activity_at > row.last_activity_at:
+                if still is not None and not late:
+                    await self.store.unmark_reminded(row.tenant_id, row.id)
                 continue
             failed: Optional[Exception] = None
             try:
