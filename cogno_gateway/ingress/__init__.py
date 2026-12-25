@@ -20,7 +20,7 @@ message belongs to, who the sender is, and when a burst of short messages is one
 * :mod:`~cogno_gateway.ingress.factory` — stored row → adapter → registry, at start-up and live.
 
 No server, no database and no environment variable is read here: stores are protocols, and every switch is
-an argument. **What is not known is refused**: a key nobody configured opens nothing, a channel with no
-secret rejects its deliveries, and an id that would make two conversations share a key raises. The options
-that relax a rule are named after what they give up.
+an argument. **What is not known is refused**: a key that nobody configured, or that two channels claim,
+opens nothing, a channel with no secret rejects its deliveries, and an id that would make two conversations
+share a key raises. The options that relax a rule are named after what they give up.
 """
