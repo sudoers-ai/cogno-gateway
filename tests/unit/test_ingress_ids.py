@@ -1,5 +1,6 @@
 """The conversation key: the bytes a host has stored, and the inputs that would let two people share one."""
 
+import inspect
 import re
 from hashlib import sha256
 
@@ -85,22 +86,11 @@ def test_a_part_that_could_be_somebody_elses_key_is_refused(args, why):
         session_id_for(*args)
 
 
-def test_the_option_composes_whatever_it_is_given():
-    assert session_id_for("", "web", "", allow_ambiguous=True) == ":web:"
-    assert session_id_for("a:b", "web", "g:x:y", allow_ambiguous=True) == "a:b:web:g:x:y"
-    assert group_session_prefix("fern", "g", "a:b", allow_ambiguous=True) == "fern:g:g:a:b:"
-    assert group_session_id("fern", "web", "", "", allow_ambiguous=True) == "fern:web:g::"
-
-
-@pytest.mark.parametrize("almost", [None, 0, 1, "true", "yes"])
-def test_only_a_literal_true_relaxes_the_check(almost):
-    with pytest.raises(AmbiguousId):
-        session_id_for("", "web", "v1", allow_ambiguous=almost)
-    with pytest.raises(AmbiguousId):
-        group_session_prefix("fern", "web", "", allow_ambiguous=almost)
-    with pytest.raises(AmbiguousId):
-        group_session_id("fern", "web", "lobby", "", allow_ambiguous=almost)
-    assert feedback_conversation("fern", "web", "g:a:b", allow_ambiguous=almost) == ""
+@pytest.mark.parametrize("compose", [session_id_for, group_session_id, group_session_prefix,
+                                     feedback_conversation], ids=lambda f: f.__name__)
+def test_no_option_relaxes_the_check(compose):
+    options = {name for name, p in inspect.signature(compose).parameters.items() if p.kind is p.KEYWORD_ONLY}
+    assert options <= {"prefix"}
 
 
 def test_a_browser_cannot_name_itself_into_another_conversation():
@@ -172,13 +162,6 @@ def test_a_feedback_link_is_kept_apart_by_tenant_channel_and_chat():
                                   ("fern", "web", None), ("fern", "web", "g:a:b"), ("a:b", "web", "7")])
 def test_no_conversation_no_link(args):
     assert feedback_conversation(*args) == ""
-
-
-def test_the_option_reaches_the_feedback_link():
-    assert feedback_conversation("fern", "web", "g:a:b", allow_ambiguous=True) == "fern:web:g:a:b"
-    assert feedback_conversation("", "web", "7", allow_ambiguous=True) == ""
-    assert feedback_conversation(" ", "web", "7", allow_ambiguous=True) == ""
-    assert feedback_conversation("fern", "web", " ", allow_ambiguous=True) == ""
 
 
 # ── reading a key back, in Python and in SQL ──

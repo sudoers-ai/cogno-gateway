@@ -153,23 +153,21 @@ def log_name(value: str) -> str:
 
 
 # ── the key ────────────────────────────────────────────────────────────────────
-def _head(tenant_id: str, provider_or_channel: str, allow_ambiguous: bool) -> str:
+def _head(tenant_id: str, provider_or_channel: str) -> str:
     """``<tenant>:<family>``, the start of every key."""
     family = channel_family(provider_or_channel)
-    if allow_ambiguous is not True:
-        if tenant_id is None or not str(tenant_id).strip():
-            raise AmbiguousId("the tenant is blank")
-        if ":" in str(tenant_id):
-            raise AmbiguousId("the tenant carries the separator")
-        if ":" in family:
-            raise AmbiguousId("the channel carries the separator")
-        if family == "g":
-            raise AmbiguousId("the channel reads as the group mark")
+    if tenant_id is None or not str(tenant_id).strip():
+        raise AmbiguousId("the tenant is blank")
+    if ":" in str(tenant_id):
+        raise AmbiguousId("the tenant carries the separator")
+    if ":" in family:
+        raise AmbiguousId("the channel carries the separator")
+    if family == "g":
+        raise AmbiguousId("the channel reads as the group mark")
     return f"{tenant_id}:{family}"
 
 
-def session_id_for(tenant_id: str, provider_or_channel: str, sender: str, *, prefix: str = "",
-                   allow_ambiguous: bool = False) -> str:
+def session_id_for(tenant_id: str, provider_or_channel: str, sender: str, *, prefix: str = "") -> str:
     """The key of ``sender``'s own conversation with this tenant on this channel.
 
     The two sides that need it read different sources: a webhook has the adapter's name and a JID, and
@@ -177,20 +175,18 @@ def session_id_for(tenant_id: str, provider_or_channel: str, sender: str, *, pre
     Both get the same key here.
 
     Raises :class:`AmbiguousId` for a blank tenant or sender, a tenant or channel with the separator in it,
-    and a sender that would make the key read as a group's. ``allow_ambiguous=True`` composes whatever it
-    is given: two people, or two tenants, can then share one conversation."""
+    and a sender that would make the key read as a group's. No option composes one of those: two people, or
+    two tenants, would share one conversation."""
     who = canonical_sender_id(provider_or_channel, sender)
-    head = _head(tenant_id, provider_or_channel, allow_ambiguous)
-    if allow_ambiguous is not True:
-        if who is None or not str(who).strip():
-            raise AmbiguousId("the sender is blank")
-        if GROUP_SESSION_MARK in f":{who}":
-            raise AmbiguousId("the sender reads as a group room")
+    head = _head(tenant_id, provider_or_channel)
+    if who is None or not str(who).strip():
+        raise AmbiguousId("the sender is blank")
+    if GROUP_SESSION_MARK in f":{who}":
+        raise AmbiguousId("the sender reads as a group room")
     return f"{prefix}{head}:{who}"
 
 
-def feedback_conversation(tenant_id: str, provider_or_channel: str, chat_id: str, *,
-                          allow_ambiguous: bool = False) -> str:
+def feedback_conversation(tenant_id: str, provider_or_channel: str, chat_id: str) -> str:
     """The conversation half of a link from a sent message to the turn it answered.
 
     A provider's message id is unique inside ONE chat on some channels (each Telegram chat counts from 1),
@@ -200,35 +196,32 @@ def feedback_conversation(tenant_id: str, provider_or_channel: str, chat_id: str
     if not (tenant_id or "").strip() or not (chat_id or "").strip():
         return ""
     try:
-        return session_id_for(tenant_id, provider_or_channel, chat_id, allow_ambiguous=allow_ambiguous)
+        return session_id_for(tenant_id, provider_or_channel, chat_id)
     except AmbiguousId:
         return ""
 
 
-def group_session_prefix(tenant_id: str, provider_or_channel: str, room: str, *, prefix: str = "",
-                         allow_ambiguous: bool = False) -> str:
+def group_session_prefix(tenant_id: str, provider_or_channel: str, room: str, *, prefix: str = "") -> str:
     """What the keys of every author of ONE room start with, so a room's total is a sum over it.
 
     Raises :class:`AmbiguousId` like :func:`session_id_for`, and for a room that is blank or carries the
-    separator (the room is read back up to the next one). ``allow_ambiguous=True`` as there."""
-    head = _head(tenant_id, provider_or_channel, allow_ambiguous)
-    if allow_ambiguous is not True:
-        if room is None or not str(room).strip():
-            raise AmbiguousId("the room is blank")
-        if ":" in str(room):
-            raise AmbiguousId("the room carries the separator")
+    separator (the room is read back up to the next one)."""
+    head = _head(tenant_id, provider_or_channel)
+    if room is None or not str(room).strip():
+        raise AmbiguousId("the room is blank")
+    if ":" in str(room):
+        raise AmbiguousId("the room carries the separator")
     return f"{prefix}{head}{GROUP_SESSION_MARK}{room}:"
 
 
 def group_session_id(tenant_id: str, provider_or_channel: str, room: str, author: str, *,
-                     prefix: str = "", allow_ambiguous: bool = False) -> str:
+                     prefix: str = "") -> str:
     """The key of ONE author in ONE room: each member's held state and transcript stay their own.
 
     It ends in ``:<author>``, which is how erasing a person finds it. A blank author raises
     :class:`AmbiguousId`: that key would be shared by everybody the provider did not name."""
-    head = group_session_prefix(tenant_id, provider_or_channel, room, prefix=prefix,
-                                allow_ambiguous=allow_ambiguous)
-    if allow_ambiguous is not True and (author is None or not str(author).strip()):
+    head = group_session_prefix(tenant_id, provider_or_channel, room, prefix=prefix)
+    if author is None or not str(author).strip():
         raise AmbiguousId("the author is blank")
     return head + str(author)
 
