@@ -98,6 +98,34 @@ which renders one: a table (a header row, its `|---|` delimiter row, the rows) i
 cells on the first line, then one `• a — b — c` line per row (`tables_to_lists`). Text with no
 table is the same string, a fenced code block is never touched, and `markdown`/`plain` keep it.
 
+## Reading an exported conversation
+
+A person can export a WhatsApp conversation from the app and hand over the file.
+`cogno_gateway.whatsapp_export` reads it, the `.txt` or the `.zip` that holds it, into dated messages
+with an author:
+
+```python
+from cogno_gateway.whatsapp_export import DATE_ORDER_UNKNOWN, ExportRefused, read_export
+
+try:
+    export = read_export(data, tz)              # tz: the clock of the phone; the file does not say
+except ExportRefused as refused:
+    if refused.code == DATE_ORDER_UNKNOWN:      # "5/6/31": ask, then read_export(..., date_order="dmy")
+        ...
+for line in export.lines:                       # only what a person wrote in words
+    print(line.n, line.name, line.at, line.text)
+```
+
+It is pure (bytes in, no network, no log, nothing on disk) and treats the file as untrusted. The
+order of day and month is decided by the whole file, never guessed; notices, omitted files and
+deleted messages are counted, not returned.
+
+**An export does not prove who wrote what.** It is a plain text that whoever hands it over can edit,
+and a header inside a message that fits the order of time cannot be told from a real one. A name in it
+is what the file SAYS: never use it to identify a person or to authorise anything. Headers that go back
+in time are left out and counted in `backdated` and `left_out`; a file with many of them is one to ask
+about.
+
 ## Reaching the provider: two budgets, and a family that answers
 
 A reply is lost the same way whether the provider refused it or the connection never finished
