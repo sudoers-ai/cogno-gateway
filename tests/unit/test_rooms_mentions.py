@@ -1,0 +1,197 @@
+"""Who a message to a room may mark, and where the mark goes."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from cogno_gateway.rooms.mentions import (
+    Candidate,
+    allowed,
+    as_vocative,
+    lead_with,
+    mark_line,
+    named_in_notice,
+    notice_cap,
+    place_named,
+)
+from cogno_gateway.types import MAX_MENTIONS, Mention
+
+from tests.unit.rooms_fakes import Names
+
+NAMES = Names()
+TEAM = frozenset({"OWNER", "HELPER"})
+ANA, BIA = Mention("1", "Ana"), Mention("2", "Bia Rosa")
+
+
+class Channel:
+    """A channel that marks by id; ``silent`` ids have no token."""
+
+    def __init__(self, silent=(), **more):
+        self.silent = silent
+        self.__dict__.update(more)
+
+    def mention_token(self, user_id, label):
+        return "" if user_id in self.silent else f"@{user_id}"
+
+
+def who(mentions) -> list:
+    return [m.user_id for m in mentions]
+
+
+# ── who ───────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_notice_never_asks_for_more_than_a_channel_takes():
+    assert notice_cap(2) == 2 and notice_cap(MAX_MENTIONS + 9) == MAX_MENTIONS
+    for bad in (0, -1, True, None):
+        with pytest.raises(ValueError):
+            notice_cap(bad)
+
+
+@pytest.mark.parametrize("role, reach", [
+    ("OWNER", ["9", "1", "2"]), ("HELPER", ["9", "1", "2"]), ("GUEST", ["9"]), ("", ["9"]), ("owner", ["9"]),
+    (None, ["9"]), (["OWNER"], ["9"])], ids=lambda v: repr(v))
+def test_only_the_team_calls_somebody_else(role, reach):
+    named = [Candidate("1", "Ana"), Candidate("2", "Bia")]
+    assert who(allowed(Candidate("9", "Me", role), named, {"1", "2", "9"}, cap=5, team_roles=TEAM)) == reach
+
+
+def test_a_send_with_no_author_marks_only_when_the_caller_says_it_is_the_teams():
+    named, room = [Candidate("1", "Ana")], {"1"}
+    assert allowed(None, named, room, cap=5, team_roles=TEAM) == []
+    assert allowed(None, named, room, cap=5, team_roles=TEAM, team_send=1) == []
+    assert allowed(None, named, room, cap=5, team_roles=TEAM, team_send=True) == [Mention("1", "Ana")]
+    # With an author the author decides: the flag lifts nobody.
+    guest = Candidate("9", "Me", "GUEST")
+    assert allowed(guest, named, {"1", "9"}, cap=5, team_roles=TEAM, team_send=True) == [Mention("9", "Me")]
+
+
+def test_nobody_outside_the_room_and_nobody_twice_and_never_past_the_cap():
+    author = Candidate("9", "Me", "OWNER")
+    named = [Candidate("1"), Candidate("7"), Candidate("1"), Candidate(""), Candidate("2"), Candidate("3")]
+    assert who(allowed(author, named, {"1", "2", "3", ""}, cap=2, team_roles=TEAM)) == ["1", "2"]
+    assert allowed(author, named, set(), cap=2, team_roles=TEAM) == []
+
+
+def test_what_nobody_filled_in_is_never_a_name():
+    """A ``None`` is not a person called «None», nor a token that says so."""
+    assert allowed(Candidate(None, "Me"), [], {"None", "1"}, cap=2, team_roles=TEAM) == []
+    assert allowed(Candidate("1", None), [], {"1"}, cap=2, team_roles=TEAM) == [Mention("1", "")]
+    assert named_in_notice("None, come", [Candidate("1", None)], NAMES) == []
+    nameless = Mention("1", None)
+    assert lead_with(Channel(), "None, come", [nameless], NAMES) == ("@1 None, come", [nameless])
+    assert mark_line([nameless], templates={"en": "{names}"}, language="en", fallback="en", form=NAMES.form) == ""
+    mute = SimpleNamespace(mention_token=lambda user_id, label: None)
+    assert lead_with(mute, "Ana, hi", [ANA], NAMES) == ("Ana, hi", [])
+    assert place_named(mute, "Ana, hi", [ANA], NAMES) == ("Ana, hi", [])
+    assert place_named(Channel(), "Ana, hi", [ANA], NAMES, start_at=None) == ("@1, hi", [ANA])
+
+
+def test_what_who_refuses():
+    for bad in (0, -1, True, None, 1.5):
+        with pytest.raises(ValueError, match="cap"):
+            allowed(None, [], set(), cap=bad, team_roles=TEAM)
+    for given in (dict(room="12", team_roles=TEAM), dict(room={"1"}, team_roles="OWNER")):
+        with pytest.raises(ValueError, match="sets"):
+            allowed(None, [], given["room"], cap=1, team_roles=given["team_roles"])
+
+
+def test_a_candidate_does_not_print_who_it_is():
+    shown = repr(Candidate("user-w", "Zoe", "OWNER"))
+    assert "user-w" not in shown and "Zoe" not in shown and "OWNER" not in shown
+
+
+# ── at the start of a reply ───────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text, out", [
+    ("Hello.", "@1 Hello."), ("Ana, hello.", "@1, hello."), ("Hi Ana! Hello.", "Hi @1! Hello."),
+    ("ana", "@1"), ("Ana  , hi", "@1  , hi"), ("Ana went home.", "@1 Ana went home."),
+    ("Ok. Ana, hello.", "@1 Ok. Ana, hello."), ("so then well Ana, hello", "@1 so then well Ana, hello"),
+    ("very good Ana, hello", "very good @1, hello"), ("", "@1 ")])
+def test_the_token_opens_the_reply_or_takes_the_names_place(text, out):
+    assert lead_with(Channel(), text, [ANA], NAMES) == (out, [ANA])
+
+
+def test_a_first_name_also_opens_a_reply():
+    assert lead_with(Channel(), "Bia, hello", [BIA], NAMES) == ("@2, hello", [BIA])
+    assert lead_with(Channel(), "Bia Rosa, hello", [BIA], NAMES) == ("@2, hello", [BIA])
+
+
+def test_a_member_with_no_token_is_in_neither():
+    assert lead_with(Channel(silent=("1",)), "Ana, hi", [ANA], NAMES) == ("Ana, hi", [])
+    assert lead_with(Channel(silent=("1",)), "hi", [ANA, BIA], NAMES) == ("@2 hi", [BIA])
+    assert lead_with(SimpleNamespace(), "Ana, hi", [ANA], NAMES) == ("Ana, hi", [])
+    assert lead_with(Channel(), "hi", [Mention("1", "")], NAMES) == ("@1 hi", [Mention("1", "")])
+
+
+def test_a_name_at_the_start_of_a_hosts_text():
+    assert as_vocative(Channel(), "Ana, a pause.", [ANA, BIA], name="Ana") == ("@1, a pause.", [ANA])
+    for text, mentions, name in (("Ana, x", [], "Ana"), ("Ana, x", [ANA], ""), ("Oh Ana", [ANA], "Ana")):
+        assert as_vocative(Channel(), text, mentions, name=name) == (text, [])
+    assert as_vocative(Channel(silent=("1",)), "Ana, x", [ANA], name="Ana") == ("Ana, x", [])
+
+
+# ── inside a notice ───────────────────────────────────────────────────────────────────────────────
+
+def test_a_name_two_members_share_calls_neither():
+    one, two, bia = Candidate("1", "Ana"), Candidate("2", " Ana "), Candidate("3", "Bia")
+    assert named_in_notice("Ana and Bia, confirm", [one, two, bia, Candidate("4")], NAMES) == [bia]
+    assert named_in_notice("Ana and Bia, confirm", [one, bia], NAMES) == [one, bia]
+
+
+def test_a_name_that_only_opens_a_longer_one_is_not_that_member():
+    ana = Candidate("1", "Ana")
+    assert named_in_notice("Ana Paula, confirm", [ana], NAMES) == []
+    assert named_in_notice("Ana Paula and Ana, confirm", [ana], NAMES) == [ana]
+    assert named_in_notice("anagram", [ana], NAMES) == []
+
+
+def test_the_token_takes_the_names_place_in_a_notice():
+    text = "Ana Paula, Ana and Bia Rosa: confirm"
+    assert place_named(Channel(), text, [ANA, BIA], NAMES) == ("Ana Paula, @1 and @2: confirm", [ANA, BIA])
+    assert place_named(Channel(silent=("1",)), text, [ANA, BIA], NAMES)[1] == [BIA]
+    assert place_named(Channel(), "nobody", [ANA, Mention("3", "")], NAMES) == ("nobody", [])
+
+
+def test_the_frame_of_a_notice_holds_nobody_to_be_called():
+    text = "From Ana: Ana, come"
+    assert place_named(Channel(), text, [ANA], NAMES, start_at=len("From Ana: ")) == ("From Ana: @1, come", [ANA])
+    assert place_named(Channel(), text, [ANA], NAMES, start_at=999) == (text, [])
+    assert place_named(Channel(), text, [ANA], NAMES, start_at=-5)[0] == "From @1: Ana, come"
+
+
+@pytest.mark.parametrize("says, placed", [(1, 1), (None, 2), (0, 2), (-1, 0), ("x", 2), (float("nan"), 2)],
+                         ids=lambda v: repr(v))
+def test_no_more_marks_than_the_channel_takes(says, placed):
+    assert len(place_named(Channel(max_mentions=says), "Ana and Bia Rosa", [ANA, BIA], NAMES)[1]) == placed
+
+
+def test_a_reader_of_names_is_not_believed_past_the_text():
+    for wrong in ((-1, 2), (2, 2), (0, 99), (3, 1)):
+        class Wrong(Names):
+            def span(self, text, name):
+                return wrong
+        assert place_named(Channel(), "Ana, hi", [ANA], Wrong()) == ("Ana, hi", [])
+        assert lead_with(Channel(), "Ana, hi", [ANA], Wrong()) == ("@1 Ana, hi", [ANA])
+
+
+def test_looking_for_a_name_ends():
+    text = "Ana Paula, " * 500 + "Ana, hi"
+    calls = []
+
+    class Counting(Names):
+        def span(self, text, name):
+            calls.append(1)
+            at = text.find("Ana")
+            return (at, at + 3) if at >= 0 else None
+
+    assert place_named(Channel(), text, [ANA], Counting()) == (text, [])
+    assert len(calls) == 64
+
+
+def test_the_line_that_says_who_will_be_marked():
+    given = dict(templates={"en": "Marks {names}.", "es": "Marca a {names}."}, fallback="en", form=NAMES.form)
+    assert mark_line([ANA, Mention("3", ""), BIA], language="es", **given) == "Marca a Ana, Bia Rosa."
+    assert mark_line([ANA], language="fr", **given) == "Marks Ana."
+    assert mark_line([Mention("3", "")], language="en", **given) == "" == mark_line([], language="en", **given)
