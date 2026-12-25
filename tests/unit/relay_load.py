@@ -35,7 +35,7 @@ class Load:
         self.told = {}                                  # (company, attendant) -> the contact they are with
         self.begun = Counter()                          # and how many conversations with them were not ended
         self.meant, self.written, self.outcomes = {}, {}, {}
-        self.tried, self.arrived, self.notices = Counter(), Counter(), Counter()
+        self.tried, self.arrived, self.notices = Counter(), Counter(), Counter()    # tried: it may have arrived
         self.flying = 0
         self.telling, self.teller = set(), {}           # the rows whose attendant is being told, and by which task
         self.heard = set()                              # the rows whose notice an attendant has read
@@ -99,7 +99,7 @@ class Load:
             kind, taken = self.chance.random(), False
             self.calls += 1
             self.flying += 1
-            self.tried[tenant, text.rsplit("|", 1)[-1]] += 1
+            self.tried[tenant, text.rsplit("|", 1)[-1]] += kind >= self.failing
             self.notices[text.split("|")[0]] += 1
             try:
                 await self.wait(6)
@@ -223,13 +223,19 @@ class Load:
 
     # ── what became of each message ──────────────────────────────────────────────────────────────
     def repeated(self):
-        """Handed to a channel more than once."""
+        """Handed to a channel again, when it may have arrived already."""
         return [said for said in self.meant if self.tried[self.meant[said][0], said] > 1]
 
     def lost(self):
-        """Never handed to a channel, and nobody was told: not whoever wrote it, not the agent."""
+        """Never taken by a channel, and nobody was told: not whoever wrote it, not the agent, not the log."""
         kept = {m: self.store._by_id[i].status for i, said in self.store._messages.items() for _, m in said}
         return [said for said, outcome in self.outcomes.items()
                 if not self.tried[self.meant[said][0], said] and outcome
                 and outcome.delivery is not H.DeliveryState.NOT_SENT
-                and outcome.kind not in ("repeat", "mistyped") and kept.get(said) not in _LEFT]
+                and outcome.kind not in ("repeat", "mistyped", "queued") and kept.get(said) not in _LEFT]
+
+    def not_carried(self):
+        """Written while waiting, and never taken by the channel of an attendant who WAS told of the contact."""
+        return [m for i, said in self.store._messages.items() for _, m in said
+                if self.store._by_id[i].announced_at is not None and m in self.outcomes
+                and self.outcomes[m].kind == "queued" and not self.tried[self.meant[m][0], m]]

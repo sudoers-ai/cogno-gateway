@@ -6,13 +6,16 @@ from tests.unit.relay_load import Load
 
 
 @pytest.mark.parametrize("seed", range(8))
-async def test_every_message_goes_to_the_one_it_was_written_to(seed):
+async def test_every_message_goes_to_the_one_it_was_written_to(seed, caplog):
     load = await Load(seed).run()
     kinds = {outcome.kind for outcome in load.outcomes.values()}
     assert {"none", "client", "agent", "queued", "late"} <= kinds                   # it did get crowded
     assert load.calls > 3000 and len(load.outcomes) == len(load.meant) > 300
     assert (load.crossed, load.wrong, load.ended_wrong) == ([], [], [])
     assert (load.repeated(), load.lost(), load.cut_short) == ([], [], [])
+    # What a contact wrote while waiting and did not reach the attendant is said, line by line, in the log.
+    said = [r.args[1] for r in caplog.records if "event=relay_lines_not_carried" in r.msg]
+    assert sum(said) == len(load.not_carried()) > 0
     # After the goodbye: only what was already on its way when the conversation ended (the module's window).
     assert load.after_end == []
 

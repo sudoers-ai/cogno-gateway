@@ -796,8 +796,7 @@ class HumanRelay:
             row, lines = await self._announced(row)
         if recent:
             await self._say(send, agent_id, "recent_header", lang, courtesy=True, recent=recent)
-        for message in lines or ():                          # written while the attendant was being told
-            await self._say(send, agent_id, "client_line", lang, client=row.client_label, text=message)
+        await self._carry(row, lines or [], send, lang)      # written while the attendant was being told
         if row.status == QUEUED and await self.store.queued_by_client(tenant_id, client_id) is None:
             return StartOutcome(row, agent=told, client=DeliveryState.UNKNOWN)
         key = "queued_client" if row.status == QUEUED or row.announced_at is None else "opening_client"
@@ -895,10 +894,30 @@ class HumanRelay:
             return RelayOutcome(True, "client", state)
         return RelayOutcome(True, "client", DeliveryState.NOT_SENT)      # it never stood still: say so
 
-    async def _to_attendant(self, row: Handoff, text: str, send: Sender,
-                            lang: str) -> "Optional[DeliveryState]":
+    async def _to_attendant(self, row: Handoff, text: str, send: Sender, lang: str,
+                            **how: Any) -> "Optional[DeliveryState]":
         return await self._while_open(row, lambda: self._say(
-            send, row.agent_id, "client_line", lang, client=row.client_label, text=text))
+            send, row.agent_id, "client_line", lang, client=row.client_label, text=text, **how))
+
+    async def _carry(self, row: Handoff, lines: "list[str]", send: Sender, lang: str) -> None:
+        """What was kept for the attendant, the oldest first, while the conversation is open. Nobody who
+        wrote one is there to be told that it did not go, so a line the channel certainly refused is tried
+        once more. What still did not go stays among the messages of the store, and a line of the log says
+        how many."""
+        done, errors = 0, ["none"]
+        try:
+            for message in lines:
+                state = await self._to_attendant(row, message, send, lang, again=True)
+                if state is DeliveryState.NOT_SENT:
+                    state = await self._to_attendant(row, message, send, lang, errors=errors)
+                if state is None:                            # it ended, and nobody reads the others
+                    break
+                done += state is not DeliveryState.NOT_SENT
+        finally:
+            if done < len(lines):
+                error = errors[-1]
+                logger.warning("event=relay_lines_not_carried tenant_sha=%s kept=%d of=%d error=%s",
+                               self._sha(row.tenant_id), len(lines) - done, len(lines), error)
 
     async def _while_open(self, row: Handoff,
                           deliver: "Callable[[], Awaitable[DeliveryState]]") -> "Optional[DeliveryState]":
@@ -959,8 +978,7 @@ class HumanRelay:
             return row
         row, lines = await self._announced(row)
         if lines is not None:
-            for message in lines:
-                await self._say(send, row.agent_id, "client_line", lang, client=row.client_label, text=message)
+            await self._carry(row, lines, send, lang)
             await self._say(send, row.client_id, "promoted_client", lang)
         return row
 
@@ -1215,24 +1233,22 @@ class HumanRelay:
         return SweepOutcome(changed, not_sent)
 
     # ── inside ───────────────────────────────────────────────────────────────────────────────────
-    async def _say(self, send: Sender, to: str, key: str, lang: str, *, courtesy: bool = False,
-                   **fields: object) -> DeliveryState:
+    async def _say(self, send: Sender, to: str, key: str, lang: str, *, courtesy: bool = False, again: bool = False,
+                   errors: "Optional[list[str]]" = None, **fields: object) -> DeliveryState:
         side = "client" if key.endswith(("_client", "_client_paused")) else "agent"
-        return await self._deliver(send, to, self.wording.say(key, lang, **fields), side, courtesy=courtesy)
+        return await self._deliver(send, to, self.wording.say(key, lang, **fields), side, courtesy=courtesy,
+                                   again=again, errors=errors)
 
-    async def _deliver(self, send: Sender, to: str, text: str, side: str, *,
-                       courtesy: bool = False) -> DeliveryState:
+    async def _deliver(self, send: Sender, to: str, text: str, side: str, *, courtesy: bool = False,
+                       again: bool = False, errors: "Optional[list[str]]" = None) -> DeliveryState:
         """One message, and what became of it. An error is one of the four states like any other, and what is
-        left to do still happens."""
-        answer: Any = None
-        error = "none"
-        failed: Optional[Exception] = None
-        try:
-            answer = await send(to, text)
-            state = state_of(answer)
-        except Exception as exc:  # noqa: BLE001 — see above
-            state, error = state_of_failure(type(exc), failure_status(exc)), type(exc).__name__
-            failed = without_text(exc)
+        left to do still happens. With ``again`` the caller sends once more what certainly did not go, so that
+        is no failure yet. ``errors`` gets the class of the error of what did not go."""
+        state, error, failed, answer = await self._attempt(send, to, text)
+        if state is DeliveryState.NOT_SENT and again:
+            return state
+        if errors is not None and state is DeliveryState.NOT_SENT:
+            errors.append(error)
         if failed is not None and self.options.raise_errors is True and not courtesy:
             raise failed
         # A sender that answers nothing leaves every message in doubt, and a line for each would say nothing.
@@ -1241,6 +1257,16 @@ class HumanRelay:
             logger.warning("event=relay_send_failed to=%s state=%s error=%s to_sha=%s", side, state.value,
                            error, self._sha(to))
         return state
+
+    @staticmethod
+    async def _attempt(send: Sender, to: str,
+                       text: str) -> "tuple[DeliveryState, str, Optional[Exception], Any]":
+        """The state of one send, the class of its error or ``none``, the error with no text, the answer."""
+        try:
+            answer = await send(to, text)
+            return state_of(answer), "none", None, answer
+        except Exception as exc:  # noqa: BLE001 — whoever asks reads the state
+            return state_of_failure(type(exc), failure_status(exc)), type(exc).__name__, without_text(exc), None
 
     async def _goodbye(self, send: Sender, row: Handoff, key: str, paused_key: str, lang: str, name: str,
                        paused: bool) -> DeliveryState:

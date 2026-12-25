@@ -15,6 +15,7 @@ from cogno_gateway.relay.handoff import (ACTIVE, AGENT_IN, CLIENT_IN, HandoffRol
                                          START_REFUSALS, SYSTEM_REMINDER, UNREACHABLE, chosen_id,
                                          contact_handle, render_recent)
 from cogno_gateway.relay.wording import TEXT_FIELDS, Wording, english_texts
+from cogno_gateway.types import SendResult
 
 S = DeliveryState
 SECRET = "the secret words"
@@ -382,6 +383,74 @@ async def test_a_contact_in_line_is_heard_when_their_turn_comes():
                           ("Sable", "promoted|Two"), ("Sable", "client_line|Two|a"),
                           ("Sable", "client_line|Two|b"), ("two", "promoted_client")]
     assert (await rig.write("Sable", "hi")).kind == "agent" and rig.said()[0] == ("two", "hi")
+
+
+async def two_called(rig, *answers):
+    """The second contact wrote a, b and c in line, and is called. The channel gives ``answers`` to b."""
+    row = (await rig.start()).handoff
+    waiting = (await rig.start("two")).handoff
+    for text in "abc":
+        await rig.write("two", text)
+    rig.said()
+    answers, tried = list(answers), []
+
+    async def send(to, text):
+        if text == "client_line|Two|b":
+            tried.append(text)
+            answer = answers.pop(0) if answers else S.SENT
+            if callable(answer):
+                answer = await answer(waiting)
+            if isinstance(answer, Exception):
+                raise answer
+            if answer is not S.SENT:
+                return answer
+        return await rig.send(to, text)
+    try:
+        await rig.relay_of.finish(row, send=send)
+    finally:
+        rig.waiting = waiting
+    return [t for _, t in rig.said()[2:]], len(tried)
+
+
+LINES = [f"client_line|Two|{x}" for x in "abc"]
+
+
+@pytest.mark.parametrize("answer, tries, kept, error", [
+    (REFUSED, 1, 0, ""), (REFUSED, 2, 1, "ConnectError"), (SendResult(ok=False, error="502 bad gateway"), 2, 1, "none"),
+    (LOST, 1, 0, ""), (None, 1, 0, "")], ids=["once", "twice", "twice, answered", "in doubt", "no answer"])
+async def test_a_line_the_channel_refused_is_tried_once_more_and_then_kept(answer, tries, kept, error, caplog):
+    rig = Rig()
+    said, tried = await two_called(rig, *[answer] * tries)
+    went = answer is REFUSED and not kept
+    assert said == ["promoted|Two", *(LINES if went else [LINES[0], LINES[2]]), "promoted_client"]
+    assert tried == (2 if answer is not None and answer is not LOST else 1)         # a doubt is not repeated
+    assert [m for _, m in await rig.store.messages("acme", rig.waiting.id)] == ["a", "b", "c"]
+    line = f"event=relay_lines_not_carried tenant_sha=sha kept=1 of=3 error={error}"
+    assert (line in caplog.text) is bool(kept) is ("relay_lines_not_carried" in caplog.text)
+    assert SECRET not in caplog.text and "client_line" not in caplog.text
+
+
+async def test_the_lines_of_a_conversation_that_ended_are_not_sent_after_it(caplog):
+    rig = Rig()
+
+    async def ends(waiting):
+        await rig.relay_of.finish(waiting, send=rig.send)
+        return S.SENT
+    said, _ = await two_called(rig, ends)
+    assert said[:5] == ["promoted|Two", LINES[0], "finished_agent|Two", "finished_client|Bot", LINES[1]]
+    assert LINES[2] not in said and "kept=1 of=3 error=none" in caplog.text
+
+
+async def test_the_option_lets_the_error_of_a_line_out_and_what_was_left_is_counted(caplog):
+    for answers, raised in (((REFUSED,), None), ((REFUSED, REFUSED), httpx.ConnectError), ((LOST,), httpx.ReadTimeout)):
+        rig = Rig(options=RelayOptions(raise_errors=True))
+        caplog.clear()
+        if raised is None:
+            assert (await two_called(rig, *answers))[1] == 2 and "not_carried" not in caplog.text
+            continue
+        with pytest.raises(raised):
+            await two_called(rig, *answers)
+        assert "kept=2 of=3" in caplog.text and rig.said()[-1] == ("Sable", LINES[0])
 
 
 async def called_while_writing(rig, moment):

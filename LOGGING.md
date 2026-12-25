@@ -218,6 +218,9 @@ they are one plain lower-case word.
 - **WARNING `event=relay_send_failed`**, with `to=agent|client`, `state=` and `error=`: one message of a
   handoff that did not arrive, or may not have. **WARNING `event=relay_hook_failed`**, with `hook=` and
   `error=`: a reader or a hook of the host failed, and the handoff went on without it.
+- **WARNING `event=relay_lines_not_carried`**, with `kept=<n>`, `of=<n>` and `error=<class|none>`: of what a
+  contact wrote while waiting, that many lines did not reach the attendant. The channel refused them twice, or
+  the conversation ended first. They are among the messages of the store.
 - **INFO `event=relay_command_not_carried`** and **`event=relay_repeat_dropped`**: something the attendant
   wrote did not go to the contact, because it is a slip of a command or the message they had just sent.
   **INFO `event=relay_late_refused`**: it was written before they were told whom they are with now, so it was
