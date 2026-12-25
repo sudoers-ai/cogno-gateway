@@ -96,7 +96,7 @@ class Rig:
 
 
 def answering(value):
-    async def _answer(*args):
+    async def _answer(*args, **more):
         if isinstance(value, Exception):
             raise value
         return value
@@ -339,6 +339,69 @@ async def test_a_contact_in_line_is_heard_when_their_turn_comes():
                           ("Sable", "promoted|Two"), ("Sable", "client_line|Two|a"),
                           ("Sable", "client_line|Two|b"), ("two", "promoted_client")]
     assert (await rig.write("Sable", "hi")).kind == "agent" and rig.said()[0] == ("two", "hi")
+
+
+async def called_while_writing(rig, moment):
+    """A contact in line writes, and is called right after ``moment``, one of the calls of the store."""
+    row = (await rig.start()).handoff
+    await rig.start("two")
+    rig.said()
+    real = getattr(rig.store, moment)
+
+    async def then_called(*args, **more):
+        if moment == "record_message":
+            setattr(rig.store, moment, real)
+            await rig.relay_of.finish(row, send=rig.send)
+            return await real(*args, **more)
+        found = await real(*args, **more)
+        setattr(rig.store, moment, real)
+        await rig.relay_of.finish(row, send=rig.send)
+        return found
+    setattr(rig.store, moment, then_called)
+
+
+@pytest.mark.parametrize("moment", ["active_by_client", "queued_by_client", "record_message"])
+async def test_a_contact_called_while_they_write_is_heard_once(moment):
+    rig = Rig()
+    await called_while_writing(rig, moment)
+    outcome = await rig.write("two", "are you there?")
+    assert outcome.handled and outcome.kind == ("queued" if moment == "active_by_client" else "client")
+    if moment == "active_by_client":                       # only the readings of the line come before it
+        await rig.relay_of.finish((await rig.store.active_by_client("acme", "cli")), send=rig.send)
+    heard = [text for to, text in rig.said() if text.endswith("are you there?")]
+    assert heard == ["client_line|Two|are you there?"]
+
+
+async def test_a_contact_who_writes_during_the_notice_is_not_repeated():
+    rig = Rig()
+    row = (await rig.start()).handoff
+    await rig.start("two")
+    await rig.write("two", "a")
+    rig.said()
+
+    async def slow(to, text):
+        if text.startswith("promoted|"):
+            assert (await rig.write("two", "b")).kind == "client"
+        return await rig.send(to, text)
+    await rig.relay_of.finish(row, send=slow)
+    assert sorted(t for to, t in rig.said() if "client_line" in t) == ["client_line|Two|a", "client_line|Two|b"]
+
+
+async def test_a_contact_who_is_being_called_is_in_a_handoff():
+    for moment in ("queued_by_client", "active_by_client"):
+        rig = Rig()
+        await called_while_writing(rig, moment)
+        assert await rig.relay_of.in_handoff("acme", "two") is True
+
+
+async def test_a_contact_who_never_stands_still_is_told_it_did_not_go():
+    rig = Rig()
+    await rig.start()
+    await rig.start("two")
+    rig.said()
+    rig.store.record_message = answering(False)
+    outcome = await asyncio.wait_for(rig.write("two", "x"), 5)
+    assert (outcome.kind, outcome.delivery, rig.said()) == ("client", S.NOT_SENT, [])
 
 
 async def test_a_row_that_bridges_somebody_to_themselves_is_closed():
@@ -927,7 +990,7 @@ async def test_no_company_touches_the_row_of_another():
     assert isinstance(store, H.HandoffStore)
     assert await store.active_by_id("other", row.id) is None
     assert await store.active_by_id("acme", waiting.id) is None
-    assert await store.finish("other", row.id) is False and await store.promote("other", waiting.id) is False
+    assert await store.finish("other", row.id) is False and await store.promote("other", waiting.id) is None
     assert await store.mark_reminded("other", row.id) is False
     for tenant, handoff_id in (("other", row.id), ("acme", "nothing"), ("acme", waiting.id), ("acme", row.id)):
         assert await store.mark_announced(tenant, handoff_id, at=1.0) is False      # not theirs, in line, twice
@@ -936,7 +999,7 @@ async def test_no_company_touches_the_row_of_another():
         await store.record_message("other", row.id, CLIENT_IN, "x")
     rig.now += 5
     await store.touch("other", row.id)
-    assert await store.finish("acme", "nothing") is False and await store.promote("acme", "nothing") is False
+    assert await store.finish("acme", "nothing") is False and await store.promote("acme", "nothing") is None
     assert (await store.active_by_id("acme", row.id)).last_activity_at == 1000.0
     await store.mark_reminded("acme", row.id)
     await store.unmark_reminded("other", row.id)
@@ -948,14 +1011,19 @@ async def test_a_row_is_promoted_only_into_a_free_place():
     rig = Rig()
     row = (await rig.start()).handoff
     waiting = (await rig.start("two")).handoff
-    assert await rig.store.promote("acme", waiting.id) is False               # the attendant is busy
-    assert await rig.store.promote("acme", row.id) is False                   # it is not in line
+    assert await rig.store.promote("acme", waiting.id) is None               # the attendant is busy
+    assert await rig.store.promote("acme", row.id) is None                   # it is not in line
     await rig.store.finish("acme", row.id)
     rig.store._by_id["x"] = H.Handoff(id="x", tenant_id="acme", client_id="two", agent_id="Umber")
-    assert await rig.store.promote("acme", waiting.id) is False               # the client has a person
+    assert await rig.store.promote("acme", waiting.id) is None               # the client has a person
     await rig.store.finish("acme", "x")
     rig.now += 7
-    assert await rig.store.promote("acme", waiting.id) is True
+    for direction, line in ((CLIENT_IN, "a"), (AGENT_IN, "not theirs"), (CLIENT_IN, "b")):
+        assert await rig.store.record_message("acme", waiting.id, direction, line, was=QUEUED) is True
+    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "c", was=ACTIVE) is False
+    assert await rig.store.promote("acme", waiting.id) == ["a", "b"]
+    assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "c", was=QUEUED) is False
+    assert [m for _, m in await rig.store.messages("acme", waiting.id)] == ["a", "not theirs", "b"]
     assert (await rig.store.active_by_client("acme", "two")).last_activity_at == 1007.0
 
 
@@ -971,7 +1039,7 @@ async def test_the_store_refuses_what_it_cannot_keep():
             await call
     assert await rig.store.finish("acme", row.id) is True and await rig.store.finish("acme", row.id) is False
     assert await rig.store.active_by_id("acme", row.id) is None
-    assert await rig.store.promote("acme", row.id) is False                   # an ending is for good
+    assert await rig.store.promote("acme", row.id) is None                   # an ending is for good
 
 
 # ── what the host chose ──────────────────────────────────────────────────────────────────────────

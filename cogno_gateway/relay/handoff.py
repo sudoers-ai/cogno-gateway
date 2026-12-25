@@ -365,7 +365,8 @@ class HandoffStore(Protocol):
     * :meth:`open` looks for an open row (active or in line) of the client, for one that has either of the
       two on the other side, looks whether the attendant is free, and writes;
     * :meth:`promote` and :meth:`finish` change a row only from the state it is expected in, and answer
-      ``True`` to one caller;
+      one caller; the first hands over, in that same step, what the contact wrote while they waited;
+    * :meth:`record_message` keeps a line for a contact who waits only while they do (``was``);
     * :meth:`mark_reminded` and :meth:`mark_announced` answer ``True`` once in the life of a row."""
 
     async def open(self, tenant_id: str, client_id: str, agent_id: str, *, client_label: str,
@@ -387,8 +388,11 @@ class HandoffStore(Protocol):
         """The company's active and queued rows, the oldest first."""
         ...
 
-    async def promote(self, tenant_id: str, handoff_id: str) -> bool:
-        """``queued`` → ``active``, only while neither the client nor the attendant has an active one."""
+    async def promote(self, tenant_id: str, handoff_id: str) -> "Optional[list[str]]":
+        """``queued`` → ``active``, only while neither the client nor the attendant has an active one.
+        Answers the messages kept for that row while it was in line, the oldest first, for the caller to
+        carry: a later one is carried by whoever relays it. ``None``, and never an empty list, when nothing
+        changed."""
         ...
 
     async def mark_announced(self, tenant_id: str, handoff_id: str, *, at: float) -> bool:
@@ -412,9 +416,10 @@ class HandoffStore(Protocol):
         ``idle_ttl_s``, the oldest first. ``None`` leaves that clock out."""
         ...
 
-    async def record_message(self, tenant_id: str, handoff_id: str, direction: str,
-                             message: str) -> None:
-        """Keep one message. ``LookupError`` when the company has no such row."""
+    async def record_message(self, tenant_id: str, handoff_id: str, direction: str, message: str, *,
+                             was: "Optional[str]" = None) -> bool:
+        """Keep one message. ``False``, and nothing is kept, when the row is not in the state ``was`` names.
+        ``LookupError`` when the company has no such row."""
         ...
 
     async def messages(self, tenant_id: str, handoff_id: str) -> "list[tuple[str, str]]":
@@ -490,15 +495,15 @@ class InMemoryHandoffStore:
     async def open_for_tenant(self, tenant_id: str) -> "list[Handoff]":
         return sorted(self._open(tenant_id), key=lambda h: h.created_at)
 
-    async def promote(self, tenant_id: str, handoff_id: str) -> bool:
+    async def promote(self, tenant_id: str, handoff_id: str) -> "Optional[list[str]]":
         row = self._own(tenant_id, handoff_id)
         if (row is None or row.status != QUEUED
                 or self._where(tenant_id, ACTIVE, client_id=row.client_id)
                 or self._where(tenant_id, ACTIVE, agent_id=row.agent_id)):
-            return False
+            return None
         now = self._clock()
         self._by_id[handoff_id] = replace(row, status=ACTIVE, last_activity_at=now, active_since=now)
-        return True
+        return [m for d, m in self._messages.get(handoff_id, []) if d == CLIENT_IN]
 
     async def mark_announced(self, tenant_id: str, handoff_id: str, *, at: float) -> bool:
         row = self._own(tenant_id, handoff_id)
@@ -533,13 +538,17 @@ class InMemoryHandoffStore:
                 found.append(h)
         return sorted(found, key=lambda h: h.created_at)
 
-    async def record_message(self, tenant_id: str, handoff_id: str, direction: str,
-                             message: str) -> None:
+    async def record_message(self, tenant_id: str, handoff_id: str, direction: str, message: str, *,
+                             was: "Optional[str]" = None) -> bool:
         if direction not in _DIRECTIONS:
             raise ValueError("a message of a handoff has a direction")
-        if self._own(tenant_id, handoff_id) is None:
+        row = self._own(tenant_id, handoff_id)
+        if row is None:
             raise LookupError("this company has no such handoff")
+        if was is not None and row.status != was:
+            return False
         self._messages.setdefault(handoff_id, []).append((direction, message))
+        return True
 
     async def messages(self, tenant_id: str, handoff_id: str) -> "list[tuple[str, str]]":
         if self._own(tenant_id, handoff_id) is None:
@@ -637,6 +646,8 @@ class RelayOptions:
 #: How far ahead of this clock an arrival may be. Further than that it is not a moment in seconds, or not
 #: of this clock, and comparing it would let everything through.
 _AHEAD_S = 300.0
+#: How many times a contact who keeps changing places is looked for. A row changes place twice in its life.
+_LOOKS = 4
 #: No notice takes longer than this to be taken by the channel or to fail. A conversation that is older and
 #: was never announced lost whoever was announcing it.
 _CALL_S = 60.0
@@ -706,9 +717,11 @@ class HumanRelay:
         store raises."""
         if _blank(tenant_id) or _blank(sender_id):
             return False
-        return (await self.store.active_by_client(tenant_id, sender_id) is not None
-                or await self.store.active_by_agent(tenant_id, sender_id) is not None
-                or await self.store.queued_by_client(tenant_id, sender_id) is not None)
+        # The line first: a row leaves it for a conversation, never the other way, so a contact who is
+        # called between two of these readings is seen by the second.
+        return (await self.store.queued_by_client(tenant_id, sender_id) is not None
+                or await self.store.active_by_client(tenant_id, sender_id) is not None
+                or await self.store.active_by_agent(tenant_id, sender_id) is not None)
 
     async def relay(self, *, tenant_id: str, sender_id: str, text: str, received_at: float, send: Sender,
                     on_finish: "Optional[Callable[[Handoff], Awaitable[Any]]]" = None,
@@ -754,9 +767,30 @@ class HumanRelay:
             await self.store.touch(tenant_id, attending.id)
             return RelayOutcome(True, "history", state)
 
-        attended = await self.store.active_by_client(tenant_id, sender_id)
-        if attended is not None:
-            if attended.client_id == attended.agent_id:      # a row that bridges somebody to themselves
+        carried = await self._from_contact(tenant_id, sender_id, text, send, language)
+        if carried is not None:
+            return carried
+        if attending is None:
+            return RelayOutcome(False)
+        return await self._from_attendant(attending, text, send, language)
+
+    async def _from_contact(self, tenant_id: str, sender_id: str, text: str, send: Sender,
+                            language: "Optional[Callable[[], Awaitable[str]]]") -> "Optional[RelayOutcome]":
+        """What a contact wrote, or ``None`` when they are in no handoff. The line is read first, and the
+        message is kept there only while they are in it: called meanwhile, they are looked for again."""
+        for _ in range(_LOOKS):
+            waiting = await self.store.queued_by_client(tenant_id, sender_id)
+            if waiting is not None:
+                if waiting.client_id == waiting.agent_id:    # a row that bridges somebody to themselves
+                    await self.store.finish(tenant_id, waiting.id)
+                    return RelayOutcome(False)
+                if await self.store.record_message(tenant_id, waiting.id, CLIENT_IN, text, was=QUEUED):
+                    return RelayOutcome(True, "queued")
+                continue
+            attended = await self.store.active_by_client(tenant_id, sender_id)
+            if attended is None:
+                return None
+            if attended.client_id == attended.agent_id:
                 await self.store.finish(tenant_id, attended.id)
                 return RelayOutcome(False)
             state = await self._say(send, attended.agent_id, "client_line",
@@ -766,18 +800,7 @@ class HumanRelay:
             if state is not DeliveryState.NOT_SENT:
                 await self.store.touch(tenant_id, attended.id)
             return RelayOutcome(True, "client", state)
-
-        waiting = await self.store.queued_by_client(tenant_id, sender_id)
-        if waiting is not None:
-            if waiting.client_id == waiting.agent_id:
-                await self.store.finish(tenant_id, waiting.id)
-                return RelayOutcome(False)
-            await self.store.record_message(tenant_id, waiting.id, CLIENT_IN, text)
-            return RelayOutcome(True, "queued")
-
-        if attending is None:
-            return RelayOutcome(False)
-        return await self._from_attendant(attending, text, send, language)
+        return RelayOutcome(True, "client", DeliveryState.NOT_SENT)      # it never stood still: say so
 
     async def _late(self, row: Handoff, arrived: float, send: Sender,
                     language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
@@ -880,13 +903,15 @@ class HumanRelay:
                            assistant_name: "Optional[Callable[[], Awaitable[str]]]" = None,
                            paused: "Optional[Callable[[], Awaitable[bool]]]" = None) -> Optional[Handoff]:
         """Open the oldest conversation in the attendant's line, if there is one: they get the notice and
-        what the contact wrote while waiting, and the contact is told a person is there.
+        what the contact wrote while waiting, and the contact is told a person is there. What the contact
+        writes from the moment they are called is carried on its own, and may be read before those lines.
 
         When the notice certainly did not reach the attendant, the conversation is closed and the contact is
         told that nobody could attend them: an attendant who does not know it is open would write to the
         contact without meaning to. The rest of the line stays where it is."""
         for row in await self.store.queued_for_agent(tenant_id, agent_id):
-            if not await self.store.promote(tenant_id, row.id):
+            lines = await self.store.promote(tenant_id, row.id)
+            if lines is None:
                 continue                                     # another worker has it, or it is gone
             told = await self._say(send, agent_id, "promoted", lang, client=row.client_label)
             if told is DeliveryState.NOT_SENT:
@@ -896,10 +921,8 @@ class HumanRelay:
                                     name, await self._is_paused(paused, tenant_id))
                 return None
             row = await self._announced(row)
-            for direction, message in await self.store.messages(tenant_id, row.id):
-                if direction == CLIENT_IN:
-                    await self._say(send, agent_id, "client_line", lang, client=row.client_label,
-                                    text=message)
+            for message in lines:
+                await self._say(send, agent_id, "client_line", lang, client=row.client_label, text=message)
             await self._say(send, row.client_id, "promoted_client", lang)
             return replace(row, status=ACTIVE)
         return None
