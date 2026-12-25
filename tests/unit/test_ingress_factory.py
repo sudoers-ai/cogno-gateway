@@ -201,6 +201,23 @@ def test_the_error_keeps_nothing_of_the_credentials_it_could_not_read(blob):
     assert [text for text in _everything_behind(said.value) if "planted-marker" in text] == []
 
 
+@pytest.mark.parametrize("blob", ['{"token": "planted-marker"', '["planted-marker"]', b"planted-marker\xff",
+                                  '{"token": "planted-marker", "secret": 7}', '{"secret": ["planted-marker"]}'],
+                         ids=["cut", "list", "bytes", "another field is not a text", "not a text"])
+def test_no_frame_of_the_error_holds_the_credentials_it_refused(blob):
+    """A collector that records the variables of every frame of a traceback writes them as ``repr`` does."""
+    with pytest.raises(UnreadableCredentials) as said:
+        build(row(creds=blob))
+    held, step = {}, said.value.__traceback__
+    while step is not None:
+        if step.tb_frame.f_globals["__name__"].startswith("cogno_gateway."):
+            held[step.tb_frame.f_code.co_name] = {name: repr(value) for name, value in step.tb_frame.f_locals.items()}
+        step = step.tb_next
+    assert list(held) == ["build_channel", "_credentials"]
+    assert [(where, name) for where, names in held.items() for name, text in names.items()
+            if "planted-marker" in text] == []
+
+
 def test_the_option_does_not_touch_credentials_that_can_be_read():
     channel = build(row(), unreadable_as_empty=True)
     assert (channel._cfg.token, channel._cfg.secret) == ("bot-token", SECRET)

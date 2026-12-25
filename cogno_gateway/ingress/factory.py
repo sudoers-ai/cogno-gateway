@@ -87,8 +87,12 @@ def _json_object(blob: Any) -> "Optional[dict[str, Any]]":
 
 def _credentials(blob: Any, unreadable_as_empty: bool) -> "dict[str, Any]":
     """The row's credentials. The four texts an adapter reads are checked: a number where a secret should be
-    would fail on every delivery instead of here."""
+    would fail on every delivery instead of here.
+
+    What it refuses is forgotten before the error is raised: the traceback keeps this frame, and a collector
+    that records the variables of each one would show them."""
     creds = _json_object(blob)
+    del blob
     if creds is None:
         if unreadable_as_empty is True:
             return {}
@@ -98,6 +102,7 @@ def _credentials(blob: Any, unreadable_as_empty: bool) -> "dict[str, Any]":
             if creds.get(name) is None:
                 creds.pop(name, None)
             elif not isinstance(creds[name], str):
+                del creds
                 raise UnreadableCredentials(f"the stored {name} is not text")
     return creds
 
