@@ -38,6 +38,14 @@ def test_the_exact_option_wins_over_its_twin():
     assert canonical_vote(twins, ("YES",), search_name=host_search) is None
 
 
+def test_an_option_counts_once_however_many_times_it_is_named():
+    assert canonical_vote(OPTIONS, ("Tea", "Tea", "Tea")) == ("Tea",)
+    assert canonical_vote(OPTIONS, ("Hot milk", "Tea", "Hot milk")) == ("Hot milk", "Tea")
+    assert canonical_vote(OPTIONS, ("tea", "Tea", " TEA "), search_name=host_search) == ("Tea",)
+    assert canonical_vote_by_index(OPTIONS, (2, 0, 2, 2)) == ("Hot milk", "Tea")
+    assert canonical_vote_by_index(("Yes", "Yes"), (0, 1)) == ("Yes",)       # a tally counts by the text
+
+
 def test_the_search_is_asked_with_the_options_and_only_when_needed():
     asked = []
 

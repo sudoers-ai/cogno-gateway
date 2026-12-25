@@ -7,6 +7,8 @@ turned into it here.
 
 ``None`` means the vote could not be read. A vote is read whole or not at all: one choice that matches no
 option leaves no partial answer, never an option nobody chose, and never a zero.
+
+An option counts once for a voter, however many times the answer names it.
 """
 
 from __future__ import annotations
@@ -37,7 +39,8 @@ def canonical_vote(options: "Sequence[str]", selected: "Optional[Sequence[str]]"
 
     A name that is an option to the letter is that option. A provider may change its case or the spaces
     around it, and what still counts as the same name is the host's rule: ``search_name`` is asked, and only
-    a ``"sure"`` answer is taken. Without it only the exact name counts."""
+    a ``"sure"`` answer is taken. Without it only the exact name counts. Of two options that differ by case or
+    spaces, the one written to the letter is the vote, and ``search_name`` is not asked."""
     if selected is None:
         return None
     chosen: "list[str]" = []
@@ -50,7 +53,7 @@ def canonical_vote(options: "Sequence[str]", selected: "Optional[Sequence[str]]"
         if option is None:
             return None
         chosen.append(option)
-    return tuple(chosen) or None
+    return tuple(dict.fromkeys(chosen)) or None
 
 
 def canonical_vote_by_index(options: "Sequence[str]",
@@ -65,4 +68,4 @@ def canonical_vote_by_index(options: "Sequence[str]",
         if type(index) is not int or not 0 <= index < len(options):
             return None
         chosen.append(options[index])
-    return tuple(chosen) or None
+    return tuple(dict.fromkeys(chosen)) or None
