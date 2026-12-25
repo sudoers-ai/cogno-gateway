@@ -115,6 +115,11 @@ veja `cogno/core/logging.py` no host como referência.
 - **WARNING em `event=ip_family_unavailable`** — o httpx deixou de expor o sítio onde a queda de
   família se instala. O envio continua a funcionar (sem a queda); a linha existe porque uma
   protecção que desaparece em silêncio é pior do que não a ter.
+- **WARNING on `event=public_url_unreachable`, with `url=` and `error=<class>`.** One failed probe of the
+  deployment's OWN advertised address (`probe_url`): a fact, not yet an outage, so whoever raises the
+  alarm counts how many failed in a row. The address is the operator's and is what providers were told,
+  like the `base=` of `webhook_base_unreachable`; the exception goes by its class only. An address that
+  answers with an error status is reported by the return value and logs nothing.
 - Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request). Isto inclui o
   `parse_own_message` (a irmã de `parse_inbound` que lê uma mensagem `fromMe` vinda de outro
   aparelho): é um parser puro e **não emite log nenhum**. O `OwnMessage.source` — o palpite do

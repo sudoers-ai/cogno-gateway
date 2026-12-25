@@ -22,6 +22,8 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | What is kept of a member's reaction (`turn_reactions`) and of a poll and its votes (`polls`) | **gateway** (the contract and an in-memory double) |
 | Which of a poll's options a Telegram index names, and who may see who voted | **host** |
 | The photo a member dropped in a room just before calling the bot (`media_carry`) | **gateway** keeps it for a moment, in memory; the **host** says which message called |
+| Which address of this deployment is live now, and whether it answers (`public_url`) | **gateway** |
+| The ports, the variables and the tunnel names that address is found by; the alarm when it is down | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -555,3 +557,29 @@ the POST signature is `cloud.verify(headers=, body=)` (HMAC-SHA256).
 `ChannelConfig` is host-injected per tenant (resolve creds from your DB/secrets
 store and build the channel per request, or cache per tenant). The gateway never
 reads a database, an env var, or a secret on its own.
+
+---
+
+## 6. The address you are reached at
+
+The address you hand to `EvolutionWhatsAppProvisioner(webhook_base=…)` and
+`TelegramWebhookRegistrar(webhook_base=…)` is also the one the links of a message are built on. On a
+real domain it never moves and a variable is enough. Behind a tunnel it does, so ask for it when you use
+it, with `cogno_gateway.public_url`:
+
+| You are | Call | Network |
+| --- | --- | --- |
+| starting the process | `urls.warm_cache()` | one blocking ask |
+| building a link, inside a turn | `urls.link_base(port, url_envs)` | never: a cache, refreshed in the background |
+| telling a person an address, as a fact | `urls.live_link_base(port)` | never, and `""` unless the tunnel is live |
+| about to WRITE the address into a provider | `urls.resolved_url(port, url_envs)` in a thread, then `probe_url(url)` | asked now, twice |
+
+Two public addresses on one local port are told apart by the NAME of the tunnel: list it in
+`PublicUrls(skip_tunnels=("…",))`, so it is never picked by port, and read it with
+`named_link_base(name, url_envs, fallback=…)`.
+
+`NGROK_API` says where the agent answers (`http://localhost:4040/api` by default). `NGROK_API=off` says
+there is none and nothing is asked, which is also what a test run wants.
+
+`probe_url` answers `None` when there is nothing to ask. Do not count it as a failure, and count more
+than one `False` in a row before you raise an alarm: a restart is a few seconds of `502`.

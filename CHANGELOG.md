@@ -24,6 +24,12 @@
 - **`cogno_gateway.media_carry`: the photo sent just before the question.** `GroupMediaCarry`
   keeps the last image or document a member dropped in a room without calling the bot, in memory only,
   for `ttl_s` (two minutes by default), scoped to that author in that room, and hands it over once.
+- **`cogno_gateway.public_url`: the address providers deliver to, live and proved.** `PublicUrls`
+  follows the tunnel of a local port (the ngrok agent's own API, on loopback) and falls back to the
+  variables the caller names. The readers that run per message read a cache and never wait for the
+  network. `probe_url` asks an address for its `/health` and has three answers: `None` is "there was
+  nothing to ask". `python -m cogno_gateway.public_url --pick PORT` gives a script the same rule. New
+  log event: `public_url_unreachable`.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.

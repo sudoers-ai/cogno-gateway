@@ -239,6 +239,29 @@ apart, so the caller decides. `build_telegram_registrar()` returns a real regist
 `COGNO_PUBLIC_URL` (or `COGNO_BASE_URL`) is set and `NullTelegramRegistrar` otherwise — which
 reports *why* on every call instead of being a `None` the call site must remember to branch on.
 
+## The address providers deliver to
+
+A webhook is a promise that an address answers, and when it stops nothing reports it.
+`cogno_gateway.public_url` answers two questions about that address:
+
+```python
+from cogno_gateway.public_url import PublicUrls, probe_url
+
+urls = PublicUrls()                                  # one per process: the cache is the object's
+urls.warm_cache()                                    # once, while the process starts (it blocks)
+base = urls.link_base(8080, ("COGNO_PUBLIC_URL",))   # per message: never waits for the network
+alive = await probe_url(base)                        # True / False / None: there was nothing to ask
+```
+
+A box reached through an ngrok tunnel changes address when the tunnel restarts, and a variable read at
+boot then names a dead one. `link_base` follows the live tunnel of a local port, asked of the agent on
+loopback by a background refresh, and falls back to the variables you name when there is no agent.
+Ports, variables and tunnel names are yours: none is assumed. A start-up script has the same rule:
+
+```bash
+curl -s localhost:4040/api/tunnels | python -m cogno_gateway.public_url --pick 8080
+```
+
 ## Install
 
 ```bash
