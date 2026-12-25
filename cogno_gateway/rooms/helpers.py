@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from cogno_gateway.rooms.buffer import RoomBuffer, RoomLine, bot_message_id
+from cogno_gateway.rooms.keys import id_text
 
 __all__ = [
     "best_effort_append",
@@ -132,11 +133,12 @@ async def best_effort_recent(buffer: "Optional[RoomBuffer]", tenant_id: str, cha
     if buffer is None:
         return []
     try:
+        calling = id_text(exclude)
         lines = await buffer.recent(tenant_id, channel, room)
     except Exception as exc:  # noqa: BLE001 — a read that fails is a turn with no room context
         _failed("read", type(exc).__name__)
         return []
-    return [line for line in lines if line.message_id != exclude]
+    return [line for line in lines if line.message_id != calling]
 
 
 async def best_effort_bot_sent_within(buffer: "Optional[RoomBuffer]", tenant_id: str, channel: str,

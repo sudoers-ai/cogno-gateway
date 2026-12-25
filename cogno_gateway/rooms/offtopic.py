@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import AbstractSet, Any, Callable, Literal, Optional, Tuple
 
 from cogno_gateway.rooms._numbers import whole
+from cogno_gateway.rooms.keys import id_text
 
 __all__ = [
     "AFFIRMATIVE",
@@ -108,7 +109,7 @@ async def company_toggle(tenants: Any, tenant_id: str, key: str, *,
         return None
     value, unread = None, ""
     try:
-        settings = getattr(await tenants.get(tenant_id), "settings", None) or {}
+        settings = getattr(await tenants.get(id_text(tenant_id)), "settings", None) or {}
         value = settings.get(key)
     except Exception as exc:  # noqa: BLE001 — any failure is the same fact: it was not read
         unread = type(exc).__name__

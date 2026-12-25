@@ -50,7 +50,7 @@ from typing import (
 )
 
 from cogno_gateway.rooms._numbers import finite, whole
-from cogno_gateway.rooms.keys import KeyScan, RoomKeys
+from cogno_gateway.rooms.keys import KeyScan, RoomKeys, id_text
 
 __all__ = [
     "BOT_ID_PREFIX",
@@ -158,7 +158,8 @@ def line_text(msg: Any, *, mask: "Optional[Callable[[str], str]]", max_chars: "O
 @runtime_checkable
 class RoomBuffer(Protocol):
     """The buffer's contract. ``tenant_id`` and ``room`` are required everywhere, and one that is blank is
-    refused (:class:`~cogno_gateway.rooms.keys.RoomKeyError`)."""
+    refused (:class:`~cogno_gateway.rooms.keys.RoomKeyError`). An id given as a whole number is its text, in
+    a line as in an argument (:func:`~cogno_gateway.rooms.keys.id_text`)."""
 
     async def append(self, tenant_id: str, channel: str, room: str, line: RoomLine) -> bool:
         """Keep one line, its text cut at the buffer's own ceiling. ``False`` when its id was already
@@ -266,12 +267,13 @@ def _line_ids(line: RoomLine) -> "list[str]":
 
 
 def _bounded(line: RoomLine, limits: RoomLimits) -> RoomLine:
-    """The line as it is stored: its text within the ceiling, and a time that is a number (one that is
-    not would never grow old)."""
+    """The line as it is stored: its text within the ceiling, a time that is a number (one that is not would
+    never grow old), and every id as text, which is what a purge looks for."""
     if finite(line.ts) is None:
         raise ValueError("a line's time must be a finite number")
-    return line if len(line.text) <= limits.line_chars else replace(
-        line, text=line.text[:limits.line_chars])
+    return replace(line, message_id=id_text(line.message_id), author_id=id_text(line.author_id),
+                   answered=id_text(line.answered), in_reply_to=id_text(line.in_reply_to),
+                   bot_ids=tuple(id_text(i) for i in line.bot_ids or ()), text=line.text[:limits.line_chars])
 
 
 class InMemoryRoomBuffer:
@@ -334,7 +336,7 @@ class InMemoryRoomBuffer:
         return True
 
     async def claim(self, tenant_id: str, channel: str, room: str, message_id: str) -> bool:
-        return self._take(self._keys.lines(tenant_id, channel, room), [message_id], self._now())
+        return self._take(self._keys.lines(tenant_id, channel, room), [id_text(message_id)], self._now())
 
     async def append(self, tenant_id: str, channel: str, room: str, line: RoomLine) -> bool:
         line = _bounded(line, self._limits)
@@ -432,7 +434,7 @@ class InMemoryRoomBuffer:
 
     async def purge_author(self, tenant_id: str, author_id: str) -> int:
         scans = self._keys.person_scans(tenant_id, author_id)
-        author_id = str(author_id)                 # a line keeps the id as text
+        author_id = id_text(author_id)
         self._now()
         gone = 0
         for key in [k for k in self._rooms if self._keys.is_lines_key(tenant_id, k)]:
@@ -633,7 +635,7 @@ class RedisRoomBuffer:
         async for key in self._owned(self._keys.tenant_scans(tenant_id)[0]):
             if self._keys.is_lines_key(tenant_id, key):
                 gone += int(await self._r.eval(_PURGE_AUTHOR, 2, key, self._keys.bot_ids_beside(key),
-                                               str(author_id), self._limits.lines_ttl_s * 1000) or 0)
+                                               id_text(author_id), self._limits.lines_ttl_s * 1000) or 0)
         await self._drop(tenant_id, scans)
         return gone
 

@@ -50,8 +50,8 @@ async def count_room_busy(*, tenant_id: str, session_id: str, identity_id: str, 
     """Log the busy call and hand it to each hook. Neither hook has a default: a host that keeps no book
     says ``None``. Never raises, and a hook that fails does not take the other with it: the call is
     already silence."""
-    busy = RoomBusy(tenant_id=tenant_id, session_id=session_id, identity_id=identity_id or "",
-                    waited_ms=_measured(waited_ms))
+    tenant, session, person = ("" if i is None else str(i) for i in (tenant_id, session_id, identity_id))
+    busy = RoomBusy(tenant_id=tenant, session_id=session, identity_id=person, waited_ms=_measured(waited_ms))
     log.info("event=group_room_lock_timeout waited_ms=%s",
              "none" if busy.waited_ms is None else int(busy.waited_ms))
     for book, hook in (("usage", on_usage), ("turn", on_turn)):

@@ -112,10 +112,11 @@ def allowed(author: "Optional[Candidate]", named: "Sequence[Candidate]", room: "
         raise ValueError("room and team_roles must be sets, not one string")
     out: "list[Mention]" = []
     seen: "set[str]" = set()
+    here = {str(i) for i in room if i is not None}
 
     def add(c: Candidate) -> None:
         uid = str(getattr(c, "user_id", "") or "")
-        if uid and uid not in seen and uid in room and len(out) < cap:
+        if uid and uid not in seen and uid in here and len(out) < cap:
             seen.add(uid)
             out.append(Mention(user_id=uid, label=str(getattr(c, "label", "") or "")))
 

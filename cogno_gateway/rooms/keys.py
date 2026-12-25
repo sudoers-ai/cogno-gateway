@@ -42,6 +42,7 @@ __all__ = [
     "SHAPES",
     "TENANT",
     "channel_name",
+    "id_text",
 ]
 
 #: The shapes of a family, after ``<family>:<tenant>:``.
@@ -74,10 +75,28 @@ class RoomKeyError(ValueError):
     """An id that cannot be part of a key. Says WHICH one, never its value."""
 
 
+def id_text(value: Any) -> str:
+    """An id as the text everything here stores and compares it by: a whole number is its digits, ``None``
+    is ``""``, and text is itself. Whoever writes ``7`` and whoever purges ``"7"`` mean one person.
+
+    Anything else (a bool, bytes, a fraction, a number too long to write) is refused with
+    :class:`RoomKeyError`: what was kept under it could not be found again to be erased."""
+    if value is None:
+        return ""
+    if isinstance(value, int) and not isinstance(value, bool):
+        try:
+            return str(int(value))
+        except ValueError:                      # thousands of digits: no id
+            pass
+    elif isinstance(value, str):
+        return value
+    raise RoomKeyError("an id is text or a whole number")
+
+
 def channel_name(channel: Any) -> str:
     """A channel as everything a room keeps spells it: in lower case, ``""`` for ``None``. It is a name of
     this library's and not an id somebody chose, so «Telegram» and «telegram» are one channel."""
-    return "" if channel is None else str(channel).lower()
+    return id_text(channel).lower()
 
 
 @dataclass(frozen=True)
@@ -192,21 +211,20 @@ class RoomKeys:
 
     # ── the ids ──────────────────────────────────────────────────────────────────────────────────
     def _segment(self, value: Any, what: str) -> str:
-        if isinstance(value, int) and not isinstance(value, bool):
-            try:
-                value = str(value)
-            except ValueError:                  # thousands of digits: no id
-                value = None
-        if not isinstance(value, str) or not value.strip():
+        try:
+            text = id_text(value)
+        except RoomKeyError:
+            text = ""
+        if not text.strip():
             raise RoomKeyError(f"the {what} id is missing")
-        return value.translate(_ENCODE)
+        return text.translate(_ENCODE)
 
     def _head(self, prefix: str, tenant_id: str) -> str:
         return f"{prefix}:{self._segment(tenant_id, 'tenant')}:"
 
     def _key(self, prefix: str, tenant_id: str, channel: str, *rest: "tuple[str, Any]") -> str:
         head = self._head(prefix, tenant_id)
-        family = channel.lower() if isinstance(channel, str) else (channel or "")
+        family = channel.lower() if isinstance(channel, str) else channel
         tail = [self._segment(value, what) for what, value in rest]
         return head + ":".join([self._segment(family, "channel"), *tail])
 
@@ -218,7 +236,7 @@ class RoomKeys:
     def claim(self, tenant_id: str, channel: str, room: str, message_id: str) -> str:
         """The once-only claim of one message. The message id is the last thing in the key and is
         written as the provider gave it: nothing follows it that it could be mistaken for."""
-        return f"{self.lines(tenant_id, channel, room)}:{_CLAIM}:{message_id}"
+        return f"{self.lines(tenant_id, channel, room)}:{_CLAIM}:{id_text(message_id)}"
 
     def bot_ids(self, tenant_id: str, channel: str, room: str) -> str:
         """The ids of the bot's own messages in the room."""
@@ -307,7 +325,7 @@ class RoomKeys:
                 continue
             forms = [given]
             if f.canonical_person and self._canonical is not None:
-                canonical = self._canonical(str(person))
+                canonical = self._canonical(id_text(person))
                 if canonical and self._segment(canonical, "person") not in forms:
                     forms.append(self._segment(canonical, "person"))
             for form in forms:

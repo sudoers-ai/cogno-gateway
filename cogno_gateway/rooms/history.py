@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Awaitable,
@@ -56,7 +56,7 @@ from typing import (
 
 from cogno_gateway.rooms._numbers import finite, positive, whole
 from cogno_gateway.rooms.buffer import RoomBuffer, RoomLine
-from cogno_gateway.rooms.keys import RoomKeyError, channel_name
+from cogno_gateway.rooms.keys import RoomKeyError, channel_name, id_text
 
 __all__ = [
     "AUTHOR_BOT",
@@ -179,12 +179,12 @@ def line_from_room(tenant_id: str, channel: str, group_id: str, line: RoomLine, 
     answered; a member's keeps their id and answers nobody."""
     is_bot = line.from_bot is True
     return HistoryLine(
-        tenant_id=tenant_id, group_id=group_id, message_id=str(line.message_id),
-        channel=channel_name(channel), author_user_id="" if is_bot else str(line.author_id or ""),
+        tenant_id=id_text(tenant_id), group_id=id_text(group_id), message_id=id_text(line.message_id),
+        channel=channel_name(channel), author_user_id="" if is_bot else id_text(line.author_id),
         author_kind=AUTHOR_BOT if is_bot else AUTHOR_MEMBER,
         text=masked_text(line.text, redact=redact, max_chars=max_chars),
-        at=float(line.ts or clock()), answered_user_id=str(line.answered or "") if is_bot else "",
-        in_reply_to=str(line.in_reply_to or "") if is_bot else "")
+        at=float(line.ts or clock()), answered_user_id=id_text(line.answered) if is_bot else "",
+        in_reply_to=id_text(line.in_reply_to) if is_bot else "")
 
 
 # ── the store ─────────────────────────────────────────────────────────────────────────────────────
@@ -192,7 +192,9 @@ def line_from_room(tenant_id: str, channel: str, group_id: str, line: RoomLine, 
 @runtime_checkable
 class GroupHistoryStore(Protocol):
     """The long store. A tenant, a channel and a room in every question about a room; a tenant in every other.
-    A line's ``channel`` arrives in lower case (:func:`~cogno_gateway.rooms.keys.channel_name`)."""
+    What this module passes to it is already text, whatever the host gave (a room's number, a person's), and
+    a channel is in lower case: :func:`~cogno_gateway.rooms.keys.id_text` and
+    :func:`~cogno_gateway.rooms.keys.channel_name`."""
 
     async def keep(self, line: HistoryLine) -> bool:
         """Store ONE line, once per (tenant, channel, room, message id), and only when the room's own switch
@@ -281,7 +283,7 @@ class GroupHistoryStore(Protocol):
 def _required(**ids: Any) -> None:
     """Refuse a blank id, by its name: a door that is not told whose it is opens for nobody."""
     for name, value in ids.items():
-        if not str(value or "").strip():
+        if not id_text(value).strip():
             raise RoomKeyError(f"{name} is required")
 
 
@@ -292,7 +294,15 @@ _LineKey = Tuple[str, str, str, str]
 
 def _room_key(tenant_id: str, channel: str, group_id: str) -> _RoomKey:
     """The ONE spelling of a room, for whatever is written or asked about it."""
-    return tenant_id, channel_name(channel), group_id
+    return id_text(tenant_id), channel_name(channel), id_text(group_id)
+
+
+def _as_text(line: HistoryLine) -> HistoryLine:
+    """The line with every id as text and its channel in lower case, which is how it is looked for."""
+    return replace(line, tenant_id=id_text(line.tenant_id), channel=channel_name(line.channel),
+                   group_id=id_text(line.group_id), message_id=id_text(line.message_id),
+                   author_user_id=id_text(line.author_user_id),
+                   answered_user_id=id_text(line.answered_user_id), in_reply_to=id_text(line.in_reply_to))
 
 
 class InMemoryGroupHistoryStore:
@@ -319,10 +329,11 @@ class InMemoryGroupHistoryStore:
         """One registered person of the tenant; a disabled one has no name here, so their lines are not
         read."""
         _required(tenant_id=tenant_id, user_id=user_id)
+        person = (id_text(tenant_id), id_text(user_id))
         if enabled is True:
-            self._people[(tenant_id, user_id)] = label
+            self._people[person] = label
         else:
-            self._people.pop((tenant_id, user_id), None)
+            self._people.pop(person, None)
 
     def set_room_switch(self, tenant_id: str, channel: str, group_id: str, on: bool) -> None:
         """Does this room keep history?"""
@@ -338,7 +349,8 @@ class InMemoryGroupHistoryStore:
     def _forms(self, user_id: str) -> "set[str]":
         """The spellings one person is stored under. A blank one is nobody's: it would match every line that
         has no author."""
-        return {form for form in (user_id, self._canonical(user_id)) if form} if user_id else set()
+        given = id_text(user_id)
+        return {form for form in (given, self._canonical(given)) if form} if given else set()
 
     def _room(self, tenant_id: str, channel: str, group_id: str) -> "dict[_LineKey, HistoryLine]":
         """The lines of ONE room, by key: every question about a room is asked of this."""
@@ -355,11 +367,12 @@ class InMemoryGroupHistoryStore:
         _required(tenant_id=line.tenant_id, channel=line.channel, group_id=line.group_id)
         if finite(line.at) is None:
             raise ValueError("a line's time must be a finite number")
-        room = _room_key(line.tenant_id, line.channel, line.group_id)
-        key = (*room, line.message_id)
+        row = _as_text(line)
+        room = _room_key(row.tenant_id, row.channel, row.group_id)
+        key = (*room, row.message_id)
         if room not in self._on or key in self._rows:
             return False
-        self._rows[key] = line
+        self._rows[key] = row
         return True
 
     async def stats(self, tenant_id: str, channel: str, group_id: str) -> "tuple[int, Optional[float]]":
@@ -375,7 +388,7 @@ class InMemoryGroupHistoryStore:
             if not since <= r.at < before:
                 continue
             is_bot = r.author_kind == AUTHOR_BOT
-            label = self._people.get((tenant_id, r.author_user_id), "")
+            label = self._people.get((r.tenant_id, r.author_user_id), "")
             if not is_bot and (bot_only or r.author_kind != AUTHOR_MEMBER or not label):
                 continue
             out.append(RoomLine(message_id=r.message_id, author_id=r.author_user_id,
@@ -385,9 +398,9 @@ class InMemoryGroupHistoryStore:
         return out[-limit:]
 
     async def rooms_of_author(self, tenant_id: str, author_user_id: str) -> "list[tuple[str, str]]":
-        forms = self._forms(author_user_id)
+        tenant, forms = id_text(tenant_id), self._forms(author_user_id)
         return sorted({k[1:3] for k, r in self._rows.items()
-                       if k[0] == tenant_id and r.author_user_id in forms})
+                       if k[0] == tenant and r.author_user_id in forms})
 
     def _is_loaded(self, key: _LineKey) -> bool:
         """The id AND the mark a load writes: a live line may have any id its sender's app chose."""
@@ -409,7 +422,7 @@ class InMemoryGroupHistoryStore:
             raise ValueError("every loaded line must be of this room and have a time")
         removed = await self.purge_loaded(tenant_id, channel, group_id)
         stored = 0
-        for line in lines:
+        for line in map(_as_text, lines):
             key = (*room, line.message_id)
             if key not in self._rows:
                 self._rows[key] = line
@@ -427,7 +440,7 @@ class InMemoryGroupHistoryStore:
         if room not in self._on or room not in self._learn:
             return []
         return [(r, self._read_at.get(k)) for k, r in self._room(tenant_id, channel, group_id).items()
-                if r.author_kind == AUTHOR_MEMBER and self._people.get((tenant_id, r.author_user_id))]
+                if r.author_kind == AUTHOR_MEMBER and self._people.get((r.tenant_id, r.author_user_id))]
 
     async def last_line_at(self, tenant_id: str, channel: str, group_id: str) -> "Optional[float]":
         return max((r.at for r in self._room(tenant_id, channel, group_id).values()), default=None)
@@ -445,28 +458,31 @@ class InMemoryGroupHistoryStore:
                                limit: int) -> "list[RoomLine]":
         if limit <= 0:
             return []
+        author = id_text(author_user_id)
         rows = [r for r, mark in self._learnable(tenant_id, channel, group_id)
-                if r.author_user_id == author_user_id and mark is None]
+                if r.author_user_id == author and mark is None]
         rows.sort(key=lambda r: (r.at, r.message_id))
         return [RoomLine(message_id=r.message_id, author_id=r.author_user_id,
-                         author_label=self._people[(tenant_id, author_user_id)], text=r.text, ts=r.at)
+                         author_label=self._people[(r.tenant_id, r.author_user_id)], text=r.text, ts=r.at)
                 for r in rows[:limit]]
 
     async def mark_read(self, tenant_id: str, channel: str, group_id: str, author_user_id: str,
                         message_ids: "Sequence[str]", *, at: float) -> int:
         n = 0
+        room, author = _room_key(tenant_id, channel, group_id), id_text(author_user_id)
         for mid in message_ids:
-            key = (*_room_key(tenant_id, channel, group_id), mid)
+            key = (*room, id_text(mid))
             row = self._rows.get(key)
             if (row is not None and row.author_kind == AUTHOR_MEMBER
-                    and row.author_user_id == author_user_id and key not in self._read_at):
+                    and row.author_user_id == author and key not in self._read_at):
                 self._read_at[key] = float(at)
                 n += 1
         return n
 
     async def passes_since(self, tenant_id: str, *, since: float) -> int:
+        tenant = id_text(tenant_id)
         return len({(k[1:3], self._rows[k].author_user_id) for k, at in self._read_at.items()
-                    if k[0] == tenant_id and at >= since})
+                    if k[0] == tenant and at >= since})
 
     async def purge_room(self, tenant_id: str, channel: str, group_id: str) -> int:
         _required(tenant_id=tenant_id, channel=channel, group_id=group_id)
@@ -474,17 +490,19 @@ class InMemoryGroupHistoryStore:
 
     async def purge_room_id(self, tenant_id: str, group_id: str) -> int:
         _required(tenant_id=tenant_id, group_id=group_id)
-        return self._delete([k for k in self._rows if (k[0], k[2]) == (tenant_id, group_id)])
+        where = (id_text(tenant_id), id_text(group_id))
+        return self._delete([k for k in self._rows if (k[0], k[2]) == where])
 
     async def purge_author(self, tenant_id: str, author_user_id: str) -> int:
         _required(tenant_id=tenant_id, author_user_id=author_user_id)
-        forms = self._forms(author_user_id)
-        return self._delete([k for k, r in self._rows.items() if k[0] == tenant_id
+        tenant, forms = id_text(tenant_id), self._forms(author_user_id)
+        return self._delete([k for k, r in self._rows.items() if k[0] == tenant
                              and (r.author_user_id in forms or r.answered_user_id in forms)])
 
     async def purge_tenant(self, tenant_id: str) -> int:
         _required(tenant_id=tenant_id)
-        return self._delete([k for k in self._rows if k[0] == tenant_id])
+        tenant = id_text(tenant_id)
+        return self._delete([k for k in self._rows if k[0] == tenant])
 
     async def expire(self, *, now: float, retention_days: float, loaded_retention_days: float) -> int:
         base = positive(now, "now")
@@ -549,11 +567,11 @@ class KeepingRoomBuffer:
         if not self.keeping():
             return
         try:
-            row = HistoryLine(
-                tenant_id=tenant_id, group_id=group_id, message_id=str(message_id or ""),
-                channel=channel_name(channel), author_user_id=str(author_user_id), author_kind=author_kind,
+            row = _as_text(HistoryLine(
+                tenant_id=tenant_id, group_id=group_id, message_id=message_id, channel=channel,
+                author_user_id=author_user_id, author_kind=author_kind,
                 text=masked_text(text, redact=self._redact, max_chars=self._max), at=self._clock(),
-                answered_user_id=str(answered_user_id or ""))
+                answered_user_id=answered_user_id))
             if author_kind == AUTHOR_BOT or await self._inner.claim(tenant_id, channel, group_id, row.message_id):
                 await self._store.keep(row)
         except Exception as exc:  # noqa: BLE001 — the long store never costs what already happened
@@ -579,7 +597,7 @@ class KeepingRoomBuffer:
         except Exception as exc:  # noqa: BLE001 — the other store is still tried
             failed["buffer"] = type(exc).__name__
         try:
-            await getattr(self._store, stored_op or op)(*ids)
+            await getattr(self._store, stored_op or op)(*map(id_text, ids))
         except Exception as exc:  # noqa: BLE001 — see swallow_purge_errors
             _write_failed(op, type(exc).__name__)
             if not self._swallow:
@@ -636,8 +654,9 @@ async def keep_dropped_author(buffer: object, *, tenant_id: str, channel: str, g
                               message_id: str, author_user_id: str, author_kind: str, text: str) -> None:
     """Keep a line the ROOM never heard: a host that does not let an unknown author into the room's context
     may still store what they wrote, by the id the channel gave, so that registering them later finds it.
-    Only the long store is written; a buffer that keeps no history, or an author with no id, keeps nothing.
-    Never raises."""
+    Only the long store gets the line, and the room's buffer no more than the message's id
+    (:meth:`KeepingRoomBuffer.keep_text`); a buffer that keeps no history, or an author with no id, keeps
+    nothing. Never raises."""
     if isinstance(buffer, KeepingRoomBuffer) and author_user_id:
         await buffer.keep_text(tenant_id=tenant_id, channel=channel, group_id=group_id,
                                message_id=message_id, author_user_id=author_user_id,
@@ -693,7 +712,7 @@ async def room_history(buffer: object, *, tenant_id: str, channel: str, group_id
     days = limits.bot_days if bot_only else limits.days
     try:
         lines = list(await buffer.history.read_room(
-            tenant_id, channel_name(channel), group_id, since=float(before) - days * _DAY_S,
+            id_text(tenant_id), channel_name(channel), id_text(group_id), since=float(before) - days * _DAY_S,
             before=float(before), limit=limits.bot_lines if bot_only else limits.lines, bot_only=bot_only))
         if bot_only:
             return lines
@@ -769,7 +788,7 @@ async def erase_room_history(history: "Optional[GroupHistoryStore]", tenant_id: 
 
     Every one is tried; the ones that failed are raised together as :class:`RoomPurgeError`."""
     _required(tenant_id=tenant_id, channel=channel, group_id=group_id)
-    channel = channel_name(channel)
+    tenant_id, channel, group_id = _room_key(tenant_id, channel, group_id)
     failed: "dict[str, str]" = {}
     erased: "Optional[int]" = None
     if history is not None:
@@ -806,10 +825,10 @@ async def set_room_history(rooms: RoomSwitches, history: "Optional[GroupHistoryS
     if available is not True:
         return RoomHistoryChange(ok=False, reason=HISTORY_UNAVAILABLE)
     prior = None
-    channel = channel_name(channel)
-    if tenant_id and channel and group_id:
+    room = tenant_id, channel, group_id = _room_key(tenant_id, channel, group_id)
+    if all(room):
         prior = next((g for g in await rooms.list_groups(tenant_id)
-                      if channel_name(g.channel) == channel and g.group_id == group_id), None)
+                      if _room_key(tenant_id, g.channel, g.group_id) == room), None)
     if prior is None:
         return RoomHistoryChange(ok=False, reason=GROUP_NOT_FOUND)
     before = bool(getattr(prior, "keep_history", False))
@@ -835,7 +854,7 @@ async def room_history_status(history: "Optional[GroupHistoryStore]", tenant_id:
     since: "Optional[float]" = None
     if history is not None:
         try:
-            count, oldest = await history.stats(tenant_id, channel_name(channel), group_id)
+            count, oldest = await history.stats(*_room_key(tenant_id, channel, group_id))
             lines, since = int(count), oldest
         except Exception as exc:  # noqa: BLE001 — a failure is not known, never zero
             log.warning("event=group_history_read_failed op=status error=%s", type(exc).__name__)
