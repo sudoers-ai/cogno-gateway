@@ -622,7 +622,8 @@ class RedisRoomBuffer:
     async def purge_author(self, tenant_id: str, author_id: str) -> int:
         """One person out of every room of the tenant. Each list is rewritten by ONE script
         (:data:`_PURGE_AUTHOR`) that keeps the list's TTL, so an append lands before or after it and is
-        never lost; the same script takes the ids of the bot's answers to them out of the id memory.
+        never lost; the same script takes the ids of the bot's answers to them out of the id memory. A list
+        that had no TTL, which no writer here leaves, is given a room's.
 
         The claims stay: they hold no text, and they keep a redelivery of a purged message from coming
         back. An id whose bot line had ALREADY left the list is not found here (the memory keeps nobody's
@@ -632,7 +633,7 @@ class RedisRoomBuffer:
         async for key in self._owned(self._keys.tenant_scans(tenant_id)[0]):
             if self._keys.is_lines_key(tenant_id, key):
                 gone += int(await self._r.eval(_PURGE_AUTHOR, 2, key, self._keys.bot_ids_beside(key),
-                                               str(author_id)) or 0)
+                                               str(author_id), self._limits.lines_ttl_s * 1000) or 0)
         await self._drop(tenant_id, scans)
         return gone
 
@@ -647,6 +648,10 @@ class RedisRoomBuffer:
 #: room's id memory (KEYS[2]), every id of each BOT line that went. Atomic: Redis runs a script alone. A
 #: line that does not decode is KEPT (nobody can say whose it is, and no reader is ever given it), and
 #: what is returned is how many LINES went. The writes are one item each: a script has a small stack.
+#:
+#: The list never exists without a TTL: the first push is followed by a ``PEXPIRE``, with no condition. What
+#: is left is ``PTTL``'s answer: ``0`` is less than a millisecond, and the list ends there and then; only
+#: ``-1``, a list that had none, takes the room's own (ARGV[2], in milliseconds).
 _PURGE_AUTHOR = """
 local items = redis.call('LRANGE', KEYS[1], 0, -1)
 if #items == 0 then return 0 end
@@ -669,9 +674,14 @@ for _, raw in ipairs(items) do
 end
 local gone = #items - #keep
 if gone == 0 then return 0 end
+if ttl < 0 then ttl = tonumber(ARGV[2]) end
 for _, bid in ipairs(bot_ids) do redis.call('ZREM', KEYS[2], bid) end
 redis.call('DEL', KEYS[1])
-for _, raw in ipairs(keep) do redis.call('RPUSH', KEYS[1], raw) end
-if #keep > 0 and ttl > 0 then redis.call('PEXPIRE', KEYS[1], ttl) end
+if ttl > 0 then
+  for i, raw in ipairs(keep) do
+    redis.call('RPUSH', KEYS[1], raw)
+    if i == 1 then redis.call('PEXPIRE', KEYS[1], ttl) end
+  end
+end
 return gone
 """

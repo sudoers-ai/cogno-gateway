@@ -69,6 +69,21 @@ async def test_a_long_list_is_rewritten_whole(world):
     assert await client.llen(keys.lines(*here)) == 1500 and await client.zcard(keys.bot_ids(*here)) == 0
 
 
+async def test_every_key_has_an_end_and_so_does_a_list_that_had_none(world):
+    client, keys, buf = world
+    here = ("acme", "telegram", "r1")
+    for line in (said("m1", "ana"), said("m2", "bia"), answer("9", to="bia")):
+        assert await buf.append(*here, line)
+    await buf.note_offtopic(*here, "bia")
+    await buf.put_slot("riddle", *here, "bia", "v", ttl_s=60)
+    every = {key async for key in client.scan_iter(match=f"{keys.prefixes()[0].rpartition(':')[0]}:*")}
+    assert len(every) == 7 and all([await client.ttl(key) > 0 for key in every])
+    await client.persist(keys.lines(*here))
+    assert await buf.purge_author("acme", "ana") == 1
+    assert 0 < await client.ttl(keys.lines(*here)) <= LIMITS.lines_ttl_s
+    assert await client.llen(keys.lines(*here)) == 2
+
+
 async def test_an_id_that_is_a_pattern_reaches_only_itself(world):
     client, keys, buf = world
     for tenant in ("acme", "ac*", "ac?e", "a[c]me", "acme:telegram"):

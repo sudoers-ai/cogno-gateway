@@ -249,8 +249,9 @@ class FakeRedis:
         """What the purge script does, in Python. The integration test runs the script itself."""
         self._said("eval", *args[:numkeys])
         assert numkeys == 2 and "cjson.decode" in script and "PEXPIRE" in script
-        lines, ids, who = args
+        lines, ids, who, room_ttl_ms = args
         items = self._live(lines) or []
+        left = -1 if lines not in self.ends else int((self.ends[lines] - self.clock()) * 1000)
         keep, drop = [], []
         for raw in items:
             try:
@@ -264,10 +265,10 @@ class FakeRedis:
         if len(keep) == len(items):
             return 0
         self._zdrop(ids, drop)
-        if keep:
-            self.data[lines] = keep
-        else:
-            self._gone(lines)
+        self._gone(lines)
+        left = room_ttl_ms if left < 0 else left
+        if keep and left > 0:
+            self.data[lines], self.ends[lines] = keep, self.clock() + left / 1000
         return len(items) - len(keep)
 
 

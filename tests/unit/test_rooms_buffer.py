@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cogno_gateway.rooms import _numbers
+from cogno_gateway.rooms import _numbers, buffer
 from cogno_gateway.rooms.buffer import (
     InMemoryRoomBuffer,
     RedisRoomBuffer,
@@ -427,6 +427,32 @@ async def test_a_person_leaves_with_the_answers_to_them(world):
     assert not await w.buf.append(*HERE, member("m1", "ana"))
     w.clock.now += LIMITS.lines_ttl_s - 100
     assert await w.buf.recent(*HERE) == []
+
+
+@pytest.mark.parametrize("left, after", [(100, 100), (0.0004, None), (None, LIMITS.lines_ttl_s)],
+                         ids=["some", "under a millisecond", "no ttl"])
+async def test_what_a_purge_writes_again_always_has_an_end(left, after):
+    """A list about to end ends; one that never would, whoever wrote it, takes the room's own TTL."""
+    w = World("redis")
+    for line in (member("m1", "ana"), member("m2", "bia")):
+        await w.buf.append(*HERE, line)
+    key = room_keys().lines(*HERE)
+    del w.redis.ends[key]
+    if left is not None:
+        w.redis.ends[key] = w.clock.now + left
+    assert await w.buf.purge_author("acme", "ana") == 1
+    assert ids(await w.buf.recent(*HERE)) == ([] if after is None else ["m2"])
+    assert w.redis.ttl(key) == (-1 if after is None else after) and (key in w.redis.keys()) is (after is not None)
+
+
+def test_the_purge_script_pushes_nothing_that_has_no_end():
+    """The order of its writes, in its own text (the integration file runs it): the TTL is decided first, there
+    is one push, only under a TTL above zero, and the first one is followed by the expiry."""
+    script = buffer._PURGE_AUTHOR
+    order = ["'PTTL'", "if ttl < 0 then ttl = tonumber(ARGV[2]) end", "'DEL'", "if ttl > 0 then", "'RPUSH'",
+             "if i == 1 then redis.call('PEXPIRE', KEYS[1], ttl) end"]
+    assert [script.count(step) for step in order] == [1] * len(order)
+    assert sorted(order, key=script.index) == order
 
 
 async def test_a_numeric_author_is_the_same_person(world):
