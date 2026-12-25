@@ -342,6 +342,27 @@ async def test_what_the_team_answered_is_not_answered_again(redis, ledger):
     assert await ledger.due_conversations("acme", "whatsapp", now=redis.now + 999) == []
 
 
+async def test_only_what_is_still_due_is_put_off(redis, ledger):
+    """The team goes on talking past the life of what was held. A sweep that comes then puts nothing off: the
+    index it would write has no end, and a conversation with nothing held would stay due for good."""
+    async def paused():
+        await ledger.record_team_message(*WHERE, line="x", message_id="m1")
+    await paused()
+    await ledger.hold(*WHERE, line="hi", now=redis.now)
+    assert await ledger.claim(*WHERE, now=redis.now) == ClaimedLines(True)
+    assert await ledger.due_conversations("acme", "whatsapp", now=redis.now + 25) == ["person-9"]
+    await ledger.hold("acme", "whatsapp", "person-7", line="hi", now=redis.now)
+    await ledger.drop_held(*WHERE)                                        # answered: the index lives, for others
+    assert await ledger.claim(*WHERE, now=redis.now) == ClaimedLines(True)
+    assert await ledger.due_conversations("acme", "whatsapp", now=redis.now + 999) == []
+    await ledger.hold(*WHERE, line="again", now=redis.now)
+    redis.now += SETTINGS.held_s
+    await paused()
+    assert await ledger.claim(*WHERE, now=redis.now) == ClaimedLines(True)
+    assert await ledger.due_conversations("acme", "whatsapp", now=redis.now + 999) == []
+    assert ledger.due_key("acme", "whatsapp") not in redis.values and set(redis.values) == set(redis.ends)
+
+
 @pytest.mark.parametrize("sooner", range(4))
 async def test_what_is_written_while_the_rest_is_forgotten_is_forgotten_or_due(redis, ledger, sooner):
     await ledger.record_team_message(*WHERE, line="x", message_id="m1")

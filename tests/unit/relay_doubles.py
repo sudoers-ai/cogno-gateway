@@ -88,7 +88,8 @@ class FakeRedis:
     def _claim(self, keys, args):
         pause, held, due = keys
         if args[2] == "0" and pause in self.values:
-            self.values.setdefault(due, {})[args[0]] = float(args[1])
+            if args[0] in self.values.get(due, {}):
+                self.values[due][args[0]] = float(args[1])
             return []
         self.values.get(due, {}).pop(args[0], None)
         return [line.encode() for line in self.values.pop(held, [])]

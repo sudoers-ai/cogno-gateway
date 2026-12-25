@@ -590,11 +590,15 @@ redis.call('EXPIRE', KEYS[3], tonumber(ARGV[4]))
 return 1
 """
 
-#: KEYS: pause, held lines, due index. ARGV: conversation, the next due, whether the pause is ignored.
+#: KEYS: pause, held lines, due index. ARGV: conversation, the next due, whether the pause is ignored. Only an
+#: entry that is there is put off: a new one would be of nothing that is held, in an index with no time to live.
+#: ``ZADD … XX`` says the same from Redis 3.0.2 on, and this script runs before it.
 _CLAIM = """
 -- $FAMILY:CLAIM
 if ARGV[3] == '0' and redis.call('EXISTS', KEYS[1]) == 1 then
-    redis.call('ZADD', KEYS[3], tonumber(ARGV[2]), ARGV[1])
+    if redis.call('ZSCORE', KEYS[3], ARGV[1]) then
+        redis.call('ZADD', KEYS[3], tonumber(ARGV[2]), ARGV[1])
+    end
     return {}
 end
 local lines = redis.call('LRANGE', KEYS[2], 0, -1)
