@@ -448,12 +448,18 @@ class InMemoryRoomBuffer:
 
 class RedisRoomBuffer:
     """The buffer over Redis, shared by every process. ``client`` is an asyncio Redis client of the host's
-    (``redis.asyncio`` or anything with the same methods); Redis 6.2 or later, for ``GETDEL``.
+    (``redis.asyncio`` or anything with the same methods, ``pipeline(transaction=True)`` among them);
+    Redis 6.2 or later, for ``GETDEL``.
 
     Per room, a LIST of JSON lines (``RPUSH`` and ``LTRIM``) and, per message, a claim taken with
     ``SET NX EX`` BEFORE the push: only the call that took it pushes. The list's TTL is renewed by every
     append. The bot's ids are a SORTED SET scored by when each was sent, so each lives its own time
-    whatever the room does afterwards; the off-topic counter is another, scored by the hit."""
+    whatever the room does afterwards; the off-topic counter is another, scored by the hit.
+
+    **No key is ever without a TTL.** A key written by one command takes its TTL in that command; one that
+    needs several is written by :meth:`_store`, in one ``MULTI`` that also carries its ``EXPIRE``. A process
+    that dies half way through an append leaves the claim, which has its own TTL, and no line: that one
+    message is missing from the room's context, and nobody's text outlives its time."""
 
     def __init__(self, client: Any, *, keys: RoomKeys, limits: RoomLimits,
                  clock: "Callable[[], float]" = time.time) -> None:
@@ -461,6 +467,22 @@ class RedisRoomBuffer:
         self._keys = keys
         self._limits = limits
         self._clock = clock                     # scores the ids and the hits; every TTL is Redis's own
+
+    async def _store(self, *writes: "tuple[str, int, list[tuple[Any, ...]]]") -> "list[Any]":
+        """The ONE writer of a key that takes more than one command. Each of ``writes`` is a key, its TTL in
+        seconds and the commands that write it (the client's method, then what follows the key).
+
+        Everything goes in one ``MULTI``, every key's ``EXPIRE`` with it: the server applies all of it or
+        none, so no failure leaves a key without a TTL. A TTL that is not a whole number of at least 1 is
+        refused before anything is sent. Returns the replies, in order, the ``EXPIRE``s' among them."""
+        for _key, ttl_s, _commands in writes:
+            whole(ttl_s, "ttl_s")
+        pipe = self._r.pipeline(transaction=True)
+        for key, ttl_s, commands in writes:
+            for name, *args in commands:
+                getattr(pipe, name)(key, *args)
+            pipe.expire(key, ttl_s)
+        return list(await pipe.execute())
 
     async def append(self, tenant_id: str, channel: str, room: str, line: RoomLine) -> bool:
         line = _bounded(line, self._limits)
@@ -476,16 +498,15 @@ class RedisRoomBuffer:
         for bid in ids[1:]:
             await self._r.set(self._keys.claim(tenant_id, channel, room, bid), "1", nx=True,
                               ex=limits.lines_ttl_s)
-        await self._r.rpush(key, payload)
-        await self._r.ltrim(key, -limits.lines, -1)
-        await self._r.expire(key, limits.lines_ttl_s)
+        writes: "list[tuple[str, int, list[tuple[Any, ...]]]]" = [
+            (key, limits.lines_ttl_s, [("rpush", payload), ("ltrim", -limits.lines, -1)])]
         if line.from_bot is True:
-            ids_key = self._keys.bot_ids(tenant_id, channel, room)
             now = float(self._clock())
-            await self._r.zadd(ids_key, {i: now for i in ids})
-            await self._r.zremrangebyscore(ids_key, "-inf", now - limits.bot_ids_ttl_s)
-            await self._r.zremrangebyrank(ids_key, 0, -(limits.bot_ids + 1))
-            await self._r.expire(ids_key, limits.bot_ids_ttl_s)
+            writes.append((self._keys.bot_ids(tenant_id, channel, room), limits.bot_ids_ttl_s, [
+                ("zadd", {i: now for i in ids}),
+                ("zremrangebyscore", "-inf", now - limits.bot_ids_ttl_s),
+                ("zremrangebyrank", 0, -(limits.bot_ids + 1))]))
+        await self._store(*writes)
         return True
 
     async def recent(self, tenant_id: str, channel: str, room: str, *,
@@ -532,14 +553,14 @@ class RedisRoomBuffer:
         hits on the same tick are two hits."""
         limits = self._limits
         now = float(self._clock())
-        await self._r.zadd(counter, {f"{now}:{os.urandom(6).hex()}": now})
-        await self._r.zremrangebyscore(counter, "-inf", now - limits.offtopic_window_s)
-        count = int(await self._r.zcard(counter) or 0)
+        _added, _trimmed, held, _expires = await self._store((counter, limits.offtopic_window_s, [
+            ("zadd", {f"{now}:{os.urandom(6).hex()}": now}),
+            ("zremrangebyscore", "-inf", now - limits.offtopic_window_s),
+            ("zcard",)]))
+        count = int(held or 0)
         if count >= limits.offtopic_hits:
             await self._r.set(mute, "1", ex=limits.mute_ttl_s)
             await self._r.delete(counter)
-        else:
-            await self._r.expire(counter, limits.offtopic_window_s)
         return count
 
     async def note_offtopic(self, tenant_id: str, channel: str, room: str, author_id: str) -> int:

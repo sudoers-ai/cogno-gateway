@@ -77,11 +77,39 @@ def glob(pattern: str) -> "re.Pattern[str]":
     return re.compile(out, re.S)
 
 
+class FakePipeline:
+    """A ``MULTI``: the commands wait, and the server applies all of them or none. ``execute`` is the only
+    moment anything is sent, so the connection may break before a command, before the ``EXEC`` (nothing was
+    applied) or after it (everything was, and nobody heard)."""
+
+    def __init__(self, redis: "FakeRedis") -> None:
+        self.redis, self.waiting = redis, []
+
+    def __getattr__(self, name):
+        def later(*args, **kwargs):
+            self.waiting.append((name, args, kwargs))
+            return self
+        return later
+
+    async def execute(self):
+        for name, args, _kwargs in self.waiting:
+            self.redis._said(name, args[0])
+        self.redis._said("exec")
+        self.redis.applying = True                    # from here on it is the server's, and it does not stop
+        out = [await getattr(self.redis, name)(*args, **kwargs) for name, args, kwargs in self.waiting]
+        self.redis.applying = False
+        self.redis._said("exec's reply")
+        return out
+
+
 class FakeRedis:
-    """The commands the buffer sends. ``fail`` makes every one raise; ``log`` keeps what was asked."""
+    """The commands the buffer sends. ``fail`` makes every one raise, and ``breaks_after=n`` every one after
+    the next ``n``: the connection, or the process, that is gone from there on. ``log`` keeps what was
+    asked."""
 
     def __init__(self, clock: Clock, *, decode: bool = True) -> None:
-        self.clock, self.decode, self.fail = clock, decode, False
+        self.clock, self.decode, self.fail, self.breaks_after = clock, decode, False, None
+        self.applying = False
         self.data: dict = {}
         self.ends: dict = {}
         self.log: list = []
@@ -96,9 +124,17 @@ class FakeRedis:
         return 0 if self.data.pop(key, None) is None else 1
 
     def _said(self, name, *args) -> None:
+        if self.applying:
+            return
         self.log.append((name, *args))
-        if self.fail:
+        if self.breaks_after is not None:
+            self.breaks_after -= 1
+        if self.fail or (self.breaks_after is not None and self.breaks_after < 0):
             raise ConnectionError("redis://user:secret@db is down")
+
+    def pipeline(self, transaction):
+        assert transaction is True
+        return FakePipeline(self)
 
     def _out(self, value):
         return value if self.decode or value is None else str(value).encode()
@@ -137,6 +173,7 @@ class FakeRedis:
         self._said("expire", key)
         if self._live(key) is not None:
             self.ends[key] = self.clock() + seconds
+        return int(key in self.data)
 
     async def rpush(self, key, *values):
         self._said("rpush", key)

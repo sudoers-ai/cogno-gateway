@@ -193,6 +193,67 @@ async def test_a_stored_line_nobody_can_read_is_skipped():
     assert kept[1].bot_ids == () and len(kept[2].text) == LIMITS.line_chars
 
 
+# ── a client that dies half way ───────────────────────────────────────────────────────────────────
+
+SOMETHING_WRITTEN = {
+    "append": lambda buf: buf.append(*HERE, member("m9", "ana", "the text")),
+    "append of the bot's": lambda buf: buf.append(*HERE, bot("9", "10", answered="ana")),
+    "off-topic": lambda buf: buf.note_offtopic(*HERE, "ana"),
+    "off-topic in private": lambda buf: buf.note_dm_offtopic("acme", "telegram", "ana"),
+    "slot": lambda buf: buf.put_slot("riddle", *HERE, "ana", "the text", ttl_s=5),
+    "purge": lambda buf: buf.purge_author("acme", "bia")}
+
+
+@pytest.mark.parametrize("before", ["empty", "used"])
+@pytest.mark.parametrize("act", list(SOMETHING_WRITTEN))
+async def test_no_command_that_fails_leaves_a_key_without_a_ttl(act, before):
+    """The connection breaks before the first command, then before the second, and so on until it does not
+    break: whatever was reached, every key that is there has an end."""
+    broke = 0
+    for commands in range(99):
+        w = World("redis")
+        if before == "used":
+            for line in (member("m1", "ana"), member("m2", "bia"), bot("1", answered="bia")):
+                await w.buf.append(*HERE, line)
+            for _ in range(LIMITS.offtopic_hits - 1):
+                await w.buf.note_offtopic(*HERE, "ana")
+                await w.buf.note_dm_offtopic("acme", "telegram", "ana")
+        w.redis.breaks_after = commands
+        try:
+            await SOMETHING_WRITTEN[act](w.buf)
+            reached_the_end = True
+        except ConnectionError:
+            reached_the_end, broke = False, broke + 1
+        assert [k for k in w.redis.keys() if w.redis.ttl(k) == -1] == [], commands
+        if reached_the_end:
+            break
+    assert reached_the_end and broke >= 1
+
+
+async def test_a_line_and_its_ids_are_written_together_or_not_at_all():
+    for commands in range(99):
+        w = World("redis")
+        w.redis.breaks_after = commands
+        try:
+            await w.buf.append(*HERE, bot("9", answered="ana"))
+        except ConnectionError:
+            w.redis.breaks_after = None
+            said = [line.message_id for line in await w.buf.recent(*HERE)]
+            assert said == ["bot:9"] * await w.buf.is_bot_message(*HERE, "9"), commands
+            assert not await w.buf.append(*HERE, bot("9", answered="ana")) or said == []
+            continue
+        break
+    assert commands > 5
+
+
+async def test_the_writer_refuses_a_key_with_no_end():
+    w = World("redis")
+    for never in (0, -1, None, True, 1.5):
+        with pytest.raises(ValueError, match="ttl_s"):
+            await w.buf._store(("room:acme:telegram:r1", 5, [("rpush", "x")]), ("other", never, [("rpush", "x")]))
+    assert w.redis.log == [] and w.redis.keys() == []
+
+
 # ── the bot's own ids ─────────────────────────────────────────────────────────────────────────────
 
 async def test_the_bots_ids_outlive_its_lines(world):
