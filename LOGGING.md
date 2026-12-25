@@ -130,6 +130,13 @@ veja `cogno/core/logging.py` no host como referência.
   id. The Bot API URL, the text of an exception and Telegram's own description never go in these two. A
   registration Telegram refuses leaves the registrar's own WARNING as well, `telegram_setwebhook_failed`,
   with `key=` and, in `desc=`, that description.
+- **WARNING on `event=outbound_address_refused`, with `surface=` and `reason=` only.** A destination
+  somebody typed was not public. `surface=` is the door (`channel_use`, `channel_media`, or the name a host
+  gives its own), `reason=` is `internal`, `unresolved` or `invalid`. `internal` is also what a check that
+  could not be made says: many of them at once, for addresses that were fine, is an `own_urls` reader that
+  raises or answers something that is no address. The address, the host name and what
+  it resolved to never go in: the first two are the customer's, and the third is a map of the network. A
+  host that names the tenant some other way passes its own `on_refused` and this line is not written.
 - Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request). Isto inclui o
   `parse_own_message` (a irmã de `parse_inbound` que lê uma mensagem `fromMe` vinda de outro
   aparelho): é um parser puro e **não emite log nenhum**. O `OwnMessage.source` — o palpite do

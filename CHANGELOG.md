@@ -36,6 +36,18 @@
   does not answer, and one bot that fails never stops the others. New log events:
   `telegram_webhook_heal` and `telegram_webhook_sweep_swept`, with no token in either.
   `telegram_provisioning.telegram_webhook_url` is the one spelling of a bot's delivery address.
+- **`cogno_gateway.outbound_address`: is an address somebody typed a public one?** `OutboundGuard` answers
+  `public`, `internal`, `unresolved` or `invalid` for a URL or a host, and only the first lets a call go
+  out. The host is resolved, never read, so a decimal, octal or hexadecimal spelling of an internal
+  address is that address; an IPv6 address that carries an IPv4 one is judged as it; an address of this
+  machine and a name this deployment is published on (`own_urls`, required) are refused.
+  Whatever is not known is refused: a lookup that fails or answers nothing, an answer nobody can read, a
+  rule or a reader that raises. The name looked up is the one the client connects to, byte for byte.
+  `guarded_channel_class` checks a WhatsApp adapter's `base_url` before every call, `public_transport`
+  checks the literal address at the moment of connecting, `marked_host_is_internal` is the same question
+  for a mail server (`allow_unresolved=True` leaves a name with no address to the client), and
+  `address_fields` finds the entries of a stored configuration that name an address. New log event:
+  `outbound_address_refused`.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.

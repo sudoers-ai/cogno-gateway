@@ -252,6 +252,27 @@ report = await sweep_pass(channels, read_info=http_info_reader(),       # channe
                           fingerprint=digest)                           # how a log line names a tenant
 ```
 
+## An address somebody else typed
+
+`ChannelConfig.base_url` is often typed by a customer, and your SERVER connects to it. Unchecked,
+`http://127.0.0.1:…` or a name that resolves to a private address makes the server ask its own
+neighbours on the caller's behalf (SSRF). `cogno_gateway.outbound_address` is the one definition of "is
+that destination public", for when the address is saved and again when it is used:
+
+```python
+from cogno_gateway.outbound_address import PUBLIC, OutboundGuard
+
+guard = OutboundGuard(own_urls=(lambda: "https://my.app",))      # required: where YOU are published
+if await guard.url_destination(typed) != PUBLIC:                 # public | internal | unresolved | invalid
+    ...                                                          # refuse the save; else store the mark
+Channel = guard.guarded_channel_class(EvolutionChannel, public_only=True)   # and check at every call
+```
+
+A host is never judged by how it is written (`0x7f000001`, `2130706433` and `127.1` are all 127.0.0.1):
+it is resolved, and every address that comes back must be public. On any doubt the answer is a refusal.
+The resolver and the rule on one address are parameters, with safe defaults. See
+[`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#7-an-address-somebody-else-typed).
+
 ## The address providers deliver to
 
 A webhook is a promise that an address answers, and when it stops nothing reports it.

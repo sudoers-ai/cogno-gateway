@@ -26,6 +26,8 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | The ports, the variables and the tunnel names that address is found by; the alarm when it is down | **host** |
 | One pass that points every Telegram bot back at the live address (`telegram_webhook_sweep`) | **gateway** |
 | Where the channels are kept, and the schedule of that pass | **host** |
+| Is an address somebody typed a public one, at the save and at every call (`outbound_address`) | **gateway** |
+| Who is held to that rule, and the mark on the stored row | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -600,3 +602,48 @@ the default of `sweep_interval_s()`; `COGNO_TELEGRAM_WEBHOOK_SWEEP_SECONDS=0` tu
 
 It is a WRITER on a third party. Two processes that resolve different addresses (a staging copy, an old
 unit still running) take every bot from each other on every pass, so run it in exactly one.
+
+---
+
+## 7. An address somebody else typed
+
+If a customer can type a `base_url` (or a mail server, or an image address your server fetches), hold it
+to `cogno_gateway.outbound_address` at BOTH moments:
+
+1. **At the save.** Check every entry of `address_fields(config)`, not a list of names you know:
+   `await guard.url_destination(value)` must be `PUBLIC`. Then store `PUBLIC_ONLY_KEY: True` beside it, and
+   drop that key from whatever the caller sent: the mark is yours. An operator who runs a messaging
+   service on the same machine is a normal deployment: save that address without the mark.
+2. **At the use.** Build a marked channel from
+   `guard.guarded_channel_class(cls, public_only=True, on_refused=…)`. It checks the address before every
+   call, so a name that moved to an internal address since the save is refused with
+   `SendResult(ok=False, error="destination_not_public")`, or `GatewayError` from `fetch_media`. For a
+   destination that is no channel, `await guard.marked_host_is_internal(block, port=587)`: `True` means "do
+   not connect".
+
+| Parameter | What it is | If you leave it out |
+| --- | --- | --- |
+| `own_urls` | readers of the addresses YOU are published on, ONE address each: what answers there is this same server. `""` is "there is no such address"; one that raises, or answers what names no host, refuses every destination until it is mended | an error: say `()` if there is none |
+| `resolver` | `async (host, port) -> [address, …]` | the lookup the connections themselves make |
+| `is_public` | `(address) -> bool`, the rule on one literal address | the public internet and nothing else |
+| `on_refused` | `(surface, state)`, told of each refusal | one `outbound_address_refused` WARNING, with no address |
+| `allow_unresolved` (of `marked_host_is_internal`) | `True`, and only `True`, leaves a name that gives no address to the client, which reports it; the rule then says nothing about that connection | it is refused, like everything that is not `PUBLIC` |
+
+What a replacement answers is believed, and what it fails to answer is a refusal: only `True` is public, a
+rule that raises has not said yes, an empty answer is no address, and an address of this machine is refused
+whatever the rule says.
+
+**The client you use must not undo it.** `url_destination` reads a URL with httpx's own parser and looks up
+the name httpx connects to, byte for byte, so fetch with httpx, with redirects off, and over
+`guard.public_transport()`. Give `host_destination` the host exactly as your client will be given it, final
+dot included; one with a space around it, or a name in brackets, is `invalid`. What each call is promised:
+
+| Call | Promise |
+| --- | --- |
+| whatever runs over `guard.public_transport()`, which includes the Cloud media download of a MARKED channel | the address being connected to is public |
+| the other calls of a marked channel | the address was public when it was asked about, right before the call |
+| a channel with no mark | nothing about its `base_url`: the operator answers for it. A Cloud media download is still refused when that address is found public and the second URL is not, and when the check could not tell |
+
+NAT64 and split DNS: an address in `64:ff9b::/96` is judged as the IPv4 one it carries. One in the
+local-use prefix `64:ff9b:1::/48` is refused, because where its IPv4 bits are is known only to whoever
+runs it; a network that needs it gives its own `is_public`.
