@@ -27,6 +27,12 @@ by the host when it received it and not when its text was ready, and it is compa
 touched for a while, after the attendant was reminded once (:meth:`HumanRelay.expire`,
 :meth:`HumanRelay.remind`).
 
+**An ending has one edge.** A message is sent only while its conversation is open, and marking the activity
+is the step that says so (:meth:`HandoffStore.touch`), just before the send. A sweep that found the
+conversation silent ends it only if nobody wrote since (:meth:`HandoffStore.finish`, ``quiet_since``). What
+is left is one window: a message whose send had ALREADY begun when the conversation ended may arrive after
+the goodbye. It goes to the person it was written to, and to nobody else.
+
 **Nothing is said twice, and nothing that failed is said to have gone.** The announcement of an ending
 belongs to whoever ended it (:meth:`HandoffStore.finish` answers ``True`` once), a reminder is marked before
 it is sent, and every method answers what became of its messages
@@ -400,14 +406,18 @@ class HandoffStore(Protocol):
         ``False`` when it is not active, or was announced already."""
         ...
 
-    async def touch(self, tenant_id: str, handoff_id: str) -> None:
-        """Somebody wrote: the silent clock starts again."""
+    async def touch(self, tenant_id: str, handoff_id: str, *, at: float,
+                    was: "Optional[float]" = None) -> "Optional[float]":
+        """Somebody wrote ``at`` that moment: the silent clock of an ACTIVE row starts again, and never goes
+        back. Answers the activity before this one, or ``None`` when the row is not active and nothing
+        changed. With ``was`` it takes a touch back: only while the last activity is exactly ``was``, it
+        becomes ``at``."""
         ...
 
     async def finish(self, tenant_id: str, handoff_id: str, *, status: str = FINISHED,
-                     was: "Optional[str]" = None) -> bool:
-        """An open row → one of :data:`CLOSED_STATUSES`. ``False`` when it was no longer open, or no longer
-        in the state ``was`` names."""
+                     was: "Optional[str]" = None, quiet_since: "Optional[float]" = None) -> bool:
+        """An open row → one of :data:`CLOSED_STATUSES`. ``False`` when it was no longer open, no longer in
+        the state ``was`` names, or somebody wrote after ``quiet_since``."""
         ...
 
     async def stale(self, *, now: float, queue_ttl_s: "Optional[float]",
@@ -512,17 +522,22 @@ class InMemoryHandoffStore:
         self._by_id[handoff_id] = replace(row, announced_at=at)
         return True
 
-    async def touch(self, tenant_id: str, handoff_id: str) -> None:
+    async def touch(self, tenant_id: str, handoff_id: str, *, at: float,
+                    was: "Optional[float]" = None) -> "Optional[float]":
         row = self._own(tenant_id, handoff_id)
-        if row is not None:
-            self._by_id[handoff_id] = replace(row, last_activity_at=self._clock())
+        if row is None or row.status != ACTIVE or was not in (None, row.last_activity_at):
+            return None
+        self._by_id[handoff_id] = replace(
+            row, last_activity_at=max(at, row.last_activity_at) if was is None else at)
+        return row.last_activity_at
 
     async def finish(self, tenant_id: str, handoff_id: str, *, status: str = FINISHED,
-                     was: "Optional[str]" = None) -> bool:
+                     was: "Optional[str]" = None, quiet_since: "Optional[float]" = None) -> bool:
         if status not in CLOSED_STATUSES:
             raise ValueError("a handoff is closed into a closed status")
         row = self._own(tenant_id, handoff_id)
-        if row is None or row.status not in ((ACTIVE, QUEUED) if was is None else (was,)):
+        if row is None or row.status not in ((ACTIVE, QUEUED) if was is None else (was,)) or (
+                quiet_since is not None and row.last_activity_at > quiet_since):
             return False
         self._by_id[handoff_id] = replace(row, status=status)
         return True
@@ -592,7 +607,7 @@ class RelayOutcome:
     """``handled``: the message belonged to a handoff, so the host runs no turn. It is what ``bool()``
     reads. ``kind`` is ``none``, ``client``, ``agent``, ``queued``, ``finished``, ``history``, ``mistyped``,
     ``repeat``, ``already_closed`` or ``late``: the attendant wrote it before the conversation that is open
-    now, so it was carried nowhere. ``delivery`` is what became of the message it was carried in, ``None``
+    now, or the one they wrote it in ended first, so it was carried nowhere. ``delivery`` is what became of the message it was carried in, ``None``
     when there was none to carry: a host that reads ``NOT_SENT`` there, as every ``late`` one says, tells
     whoever wrote it."""
 
@@ -762,10 +777,9 @@ class HumanRelay:
             return RelayOutcome(True, "finished" if closed else "already_closed")
         if attending is not None and self.commands.is_history(text):
             lang = await self.wording.language(language)
-            state = await self._deliver(send, attending.agent_id,
-                                        await self._history_text(attending, text, lang, history), "agent")
-            await self.store.touch(tenant_id, attending.id)
-            return RelayOutcome(True, "history", state)
+            said = await self._history_text(attending, text, lang, history)
+            state = await self._while_open(attending, lambda: self._deliver(send, sender_id, said, "agent"))
+            return self._too_late(attending) if state is None else RelayOutcome(True, "history", state)
 
         carried = await self._from_contact(tenant_id, sender_id, text, send, language)
         if carried is not None:
@@ -793,14 +807,38 @@ class HumanRelay:
             if attended.client_id == attended.agent_id:
                 await self.store.finish(tenant_id, attended.id)
                 return RelayOutcome(False)
-            state = await self._say(send, attended.agent_id, "client_line",
-                                    await self.wording.language(language), client=attended.client_label,
-                                    text=text)
+            state = await self._to_attendant(attended, text, send, await self.wording.language(language))
+            if state is None:                                # it ended: whoever wrote is looked for again
+                continue
             await self.store.record_message(tenant_id, attended.id, CLIENT_IN, text)
-            if state is not DeliveryState.NOT_SENT:
-                await self.store.touch(tenant_id, attended.id)
             return RelayOutcome(True, "client", state)
         return RelayOutcome(True, "client", DeliveryState.NOT_SENT)      # it never stood still: say so
+
+    async def _to_attendant(self, row: Handoff, text: str, send: Sender,
+                            lang: str) -> "Optional[DeliveryState]":
+        return await self._while_open(row, lambda: self._say(
+            send, row.agent_id, "client_line", lang, client=row.client_label, text=text))
+
+    async def _while_open(self, row: Handoff,
+                          deliver: "Callable[[], Awaitable[DeliveryState]]") -> "Optional[DeliveryState]":
+        """Send one message of an open conversation, or ``None`` when it ended first and nothing was sent.
+        The activity is marked BEFORE the send, so no sweep ends a conversation somebody is writing in, and
+        taken back when the message certainly did not go: it would keep a dead conversation open."""
+        at = self._now(None)
+        before = await self.store.touch(row.tenant_id, row.id, at=at)
+        if before is None:
+            return None
+        state = DeliveryState.NOT_SENT
+        try:
+            state = await deliver()
+        finally:
+            if state is DeliveryState.NOT_SENT:
+                await self.store.touch(row.tenant_id, row.id, at=before, was=at)
+        return state
+
+    def _too_late(self, row: Handoff) -> RelayOutcome:
+        logger.info("event=relay_late_refused tenant_sha=%s", self._sha(row.tenant_id))
+        return RelayOutcome(True, "late", DeliveryState.NOT_SENT)
 
     async def _late(self, row: Handoff, arrived: float, send: Sender,
                     language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
@@ -809,12 +847,11 @@ class HumanRelay:
 
         A conversation that was never announced although it is no longer new lost the process that was
         calling the attendant. It is announced now, so that what they write next is carried."""
-        logger.info("event=relay_late_refused tenant_sha=%s", self._sha(row.tenant_id))
         if (row.announced_at is None and row.active_since is not None and arrived > row.active_since + _CALL_S
                 and await self._say(send, row.agent_id, "promoted", await self.wording.language(language),
                                     client=row.client_label) is not DeliveryState.NOT_SENT):
             await self._announced(row)
-        return RelayOutcome(True, "late", DeliveryState.NOT_SENT)
+        return self._too_late(row)
 
     async def _announced(self, row: Handoff) -> Handoff:
         at = self._now(None)
@@ -827,19 +864,24 @@ class HumanRelay:
             await self._say(send, row.agent_id, "bad_command", await self.wording.language(language))
             logger.info("event=relay_command_not_carried tenant_sha=%s", self._sha(row.tenant_id))
             return RelayOutcome(True, "mistyped")
-        before = [m for d, m in await self.store.messages(row.tenant_id, row.id) if d == AGENT_IN]
+        before = await self._said_by_attendant(row)
         if before and self.commands.flat(before[-1]) == self.commands.flat(text):
             logger.info("event=relay_repeat_dropped tenant_sha=%s", self._sha(row.tenant_id))
             return RelayOutcome(True, "repeat")
-        state = await self._deliver(send, row.client_id, text, "client")
+        state = await self._while_open(row, lambda: self._deliver(send, row.client_id, text, "client"))
+        if state is None:
+            return self._too_late(row)
         if state is DeliveryState.NOT_SENT:
             return RelayOutcome(True, "agent", state)
         await self.store.record_message(row.tenant_id, row.id, AGENT_IN, text)
-        await self.store.touch(row.tenant_id, row.id)
-        if not before and (state is DeliveryState.SENT or self.options.confirm_in_doubt is True):
+        if (not before and (state is DeliveryState.SENT or self.options.confirm_in_doubt is True)
+                and (await self._said_by_attendant(row))[:1] == [text]):     # of two at once, one is the first
             await self._say(send, row.agent_id, "first_relayed", await self.wording.language(language),
                             client=row.client_label)
         return RelayOutcome(True, "agent", state)
+
+    async def _said_by_attendant(self, row: Handoff) -> "list[str]":
+        return [m for d, m in await self.store.messages(row.tenant_id, row.id) if d == AGENT_IN]
 
     async def _is_mistyped(self, tenant_id: str, text: str) -> bool:
         """A search that fails cannot say the word is no slip, so it is not carried, and the attendant is
@@ -940,7 +982,8 @@ class HumanRelay:
 
         A contact in line for ``queue_ttl_s`` goes back to the agent. A conversation nobody touched for its
         company's own time (``times_for``, the ``(reminder, idle)`` minutes), or for ``idle_ttl_s`` without
-        one, is ended, and both are told. ``None`` leaves a clock out; zero or less is refused.
+        one, is ended, and both are told: only if nobody wrote since it was found silent. ``None`` leaves a
+        clock out; zero or less is refused.
 
         Only the pass that ended a row says so, so it is safe to run in two processes. A company with no
         channel (``send_for`` answers ``None``) has its rows ended in silence. What fails in one company never
@@ -956,9 +999,11 @@ class HumanRelay:
                 if t - max(row.last_activity_at, row.created_at) < idle * 60:
                     continue
             ended = EXPIRED if in_line else EXPIRED_IDLE
-            # From the state it was read in: a row in line may have been called meanwhile, by the ending of
-            # another one in this very pass, and its contact was just told that a person is there.
-            if not await self.store.finish(row.tenant_id, row.id, status=ended, was=row.status):
+            # From the state it was read in, and as silent as it was: a row in line may have been called
+            # meanwhile, by the ending of another one in this very pass, and somebody may have written in an
+            # active one while the clocks of its company were being read.
+            if not await self.store.finish(row.tenant_id, row.id, status=ended, was=row.status,
+                                           quiet_since=None if in_line else row.last_activity_at):
                 continue                                     # somebody else changed it, and told them
             changed += 1
             send = await self._sender(send_for, row.tenant_id)

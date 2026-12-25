@@ -782,6 +782,74 @@ async def test_two_sweeps_end_a_row_once():
     assert sorted(o.changed for o in outcomes) == [0, 0, 1] and len(rig.said()) == 2
 
 
+@pytest.mark.parametrize("writer", ["cli", "Sable"])
+async def test_a_conversation_somebody_writes_in_is_not_ended_by_silence(writer):
+    """The sweep found it silent, and somebody writes before it is ended: read already, or on its way."""
+    async def times_for(tenant_id):                                          # asked after the rows were read
+        rig.now += 1
+        await rig.write(writer, "I am here")
+        return (0, 5)
+    rig = Rig()
+    await rig.start()
+    rig.now += 301
+    assert (await rig.expire(times_for=times_for)).changed == 0 and rig.statuses() == [ACTIVE]
+
+    async def slow(to, text):
+        if text.endswith("still here"):
+            assert (await rig.expire()).changed == 0
+        return await rig.send(to, text)
+    rig.now += 301
+    assert (await rig.write(writer, "still here", send=slow)).delivery is S.SENT
+    assert rig.statuses() == [ACTIVE] and not any("idle_" in t for _, t in rig.said())
+    rig.now += 301
+    assert (await rig.expire()).changed == 1                                 # and by silence it does end
+
+
+async def test_what_is_written_as_the_conversation_ends_is_not_sent_after_it():
+    rig = Rig()
+    row = (await rig.start()).handoff
+    for reading, writer in (("messages", "Sable"), ("active_by_client", "cli")):
+        real = getattr(rig.store, reading)
+
+        async def then_ended(*args):
+            found = await real(*args)
+            await rig.relay_of.finish(row, send=rig.send)
+            return found
+        setattr(rig.store, reading, then_ended)
+        rig.said()
+        outcome = await rig.relay_of.relay(tenant_id="acme", sender_id=writer, text="one more thing",
+                                           received_at=rig.now + 0.5, send=rig.send)
+        setattr(rig.store, reading, real)
+        assert not any("one more thing" in text for _, text in rig.said())
+        if writer == "Sable":
+            assert (outcome.kind, outcome.delivery) == ("late", S.NOT_SENT)      # the host tells them
+            row = (await rig.start()).handoff
+        else:
+            assert (bool(outcome), outcome.kind) == (False, "none")              # the agent answers them
+
+
+async def test_the_history_of_a_conversation_that_ended_is_not_shown():
+    rig = Rig()
+    row = (await rig.start()).handoff
+
+    async def history(*args):
+        await rig.relay_of.finish(row, send=rig.send)
+        rig.said()
+        return [("a", "b")]
+    assert (await rig.write("Sable", "/history", history=history)).kind == "late" and rig.said() == []
+
+
+async def test_two_first_messages_at_once_are_confirmed_once():
+    rig = Rig()
+    await rig.start()
+    rig.said()
+    outcomes = await asyncio.gather(*(rig.write("Sable", f"line {n}") for n in range(3)))
+    assert [o.kind for o in outcomes] == ["agent"] * 3
+    said = rig.said()
+    assert sorted(t for to, t in said if to == "cli") == ["line 0", "line 1", "line 2"]
+    assert said.count(("Sable", "first_relayed|Cli")) == 1
+
+
 async def test_a_paused_company_is_promised_nothing():
     rig = Rig()
     await rig.start()
@@ -998,7 +1066,8 @@ async def test_no_company_touches_the_row_of_another():
     with pytest.raises(LookupError):
         await store.record_message("other", row.id, CLIENT_IN, "x")
     rig.now += 5
-    await store.touch("other", row.id)
+    for tenant, handoff_id in (("other", row.id), ("acme", "nothing"), ("acme", waiting.id)):
+        assert await store.touch(tenant, handoff_id, at=rig.now) is None
     assert await store.finish("acme", "nothing") is False and await store.promote("acme", "nothing") is None
     assert (await store.active_by_id("acme", row.id)).last_activity_at == 1000.0
     await store.mark_reminded("acme", row.id)
@@ -1025,6 +1094,21 @@ async def test_a_row_is_promoted_only_into_a_free_place():
     assert await rig.store.record_message("acme", waiting.id, CLIENT_IN, "c", was=QUEUED) is False
     assert [m for _, m in await rig.store.messages("acme", waiting.id)] == ["a", "not theirs", "b"]
     assert (await rig.store.active_by_client("acme", "two")).last_activity_at == 1007.0
+
+
+async def test_an_activity_is_marked_and_taken_back():
+    rig = Rig()
+    store, row = rig.store, (await rig.start()).handoff
+
+    async def last():
+        return (await store.active_by_id("acme", row.id)).last_activity_at
+    assert await store.touch("acme", row.id, at=1010.0) == 1000.0 and await last() == 1010.0
+    assert await store.touch("acme", row.id, at=1005.0) == 1010.0 and await last() == 1010.0    # never back
+    assert await store.touch("acme", row.id, at=1000.0, was=1009.0) is None and await last() == 1010.0
+    assert await store.touch("acme", row.id, at=1000.0, was=1010.0) == 1010.0 and await last() == 1000.0
+    assert await store.finish("acme", row.id, quiet_since=999.9) is False
+    assert await store.finish("acme", row.id, quiet_since=1000.0) is True
+    assert await store.touch("acme", row.id, at=1020.0) is None
 
 
 async def test_the_store_refuses_what_it_cannot_keep():
