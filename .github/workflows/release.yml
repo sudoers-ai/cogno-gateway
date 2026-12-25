@@ -24,6 +24,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    # Nothing is published that did not pass here: `publish` needs this job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: The tag is the version of the package
+        # What is published is stamped with the version in pyproject.toml, not with the tag: a tag that
+        # names another one, or a run on a branch, stops here.
+        run: |
+          version=$(python -c 'from importlib.metadata import version; print(version("cogno-gateway"))')
+          if [ "$GITHUB_REF_TYPE" != "tag" ] || [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::$GITHUB_REF_TYPE $GITHUB_REF_NAME is not the tag of version $version"
+            exit 1
+          fi
+      - name: Unit tests
+        run: pytest tests/unit -q
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -39,7 +63,7 @@ jobs:
           path: dist/
 
   publish:
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

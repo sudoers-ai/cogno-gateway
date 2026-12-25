@@ -102,6 +102,11 @@
   `parse_inbound` and `parse_own_message`; it was dropped. Absent or malformed, it is `""`.
 - **A document sent to Telegram carries its caption**, as a photo already did; it was dropped.
 
+### Changed
+
+- **A release is published only after the unit suite passes on it**, and only from a tag that is the version
+  in `pyproject.toml`. A manual run of the workflow is started on the tag, too.
+
 ## 0.1.28 — 2026-12-17
 
 ### Added
