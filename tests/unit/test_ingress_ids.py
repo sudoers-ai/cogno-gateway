@@ -170,6 +170,30 @@ def test_what_cannot_be_read_as_one_contact_is_refused_and_not_guessed(unclear):
     assert canonical_sender_id("telegram", unclear) == unclear
 
 
+def test_only_a_number_after_the_user_is_the_device():
+    assert normalize_whatsapp_id("ana_1@lid") == "ana_1@lid"                    # a name that ends like an agent
+    assert normalize_whatsapp_id(f"{NUMBER}_12:345" + PHONE_HOST) == NUMBER
+    for cut in (f"{NUMBER}:", f"{NUMBER}_", f"{NUMBER}:4\n"):
+        with pytest.raises(AmbiguousId):
+            normalize_whatsapp_id(cut + PHONE_HOST)
+
+
+def test_a_sixteenth_digit_is_not_of_the_phone():
+    assert normalize_whatsapp_id("+99 " + "1" * 13) == "99" + "1" * 13
+    with pytest.raises(AmbiguousId):
+        normalize_whatsapp_id("+99 " + "1" * 14)
+
+
+def test_a_tab_is_a_space_and_a_raised_digit_is_not_a_digit():
+    assert normalize_whatsapp_id("+44\t7700\n900123") == NUMBER
+    with pytest.raises(AmbiguousId):
+        normalize_whatsapp_id(f"{NUMBER}\u00b2")                                # the superscript two
+
+
+def test_a_group_id_with_a_space_in_front_is_still_no_phone():
+    assert canonical_sender_id("whatsapp", " -100771") == " -100771"
+
+
 #: Invented numbers, as each country writes its own. ``#`` is a digit the generator draws.
 WRITTEN = ["+44 7700 900###", "+1 (###) 555-01##", "+55 (00) 90000-####", "+55 (00) 0000-####",
            "+351 900 000 ###", "+33 6 00 00 ## ##", "+49 (000) 0000####", "+81 90-0000-####", "+7 (900) 000-##-##"]
