@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Protocol, Sequence
 
-from cogno_gateway.groups.registry import (BOT_LID_READ_S, Group, GroupStore, _answer_within, _named,
+from cogno_gateway.groups.registry import (BOT_LID_READ_S, Group, GroupStore, _answer_within, _id, _named,
                                            _owners_and_members, group_name_problem, strip_device_suffix)
 
 __all__ = [
@@ -90,8 +90,8 @@ def contact_groups(extra: Any, rooms: "Mapping[str, str]", *,
     """The rooms of :func:`imported_rooms_of` that still exist in ``rooms`` (``group_id`` to name), each as
     ``{"group_id", "name"}``, by folded name and then id. A room the tenant deleted is left out, and one with no
     name keeps ``""``. ``fold`` is called as ``fold(name, collapse_whitespace=True)``."""
-    out = [{"group_id": room, "name": str(rooms[room] or "")}
-           for room in imported_rooms_of(extra) if room in rooms]
+    names = {_id(room): str(name or "") for room, name in rooms.items()}
+    out = [{"group_id": room, "name": names[room]} for room in imported_rooms_of(extra) if room in names]
     return sorted(out, key=lambda g: (fold(g["name"], collapse_whitespace=True), g["group_id"]))
 
 
@@ -131,6 +131,7 @@ def guest_with_room_persona(user_id: str, *, persona_id: str, provider: str, gue
     room's persona and no other. A value; the caller writes it. ``extra`` is merged last. Raises
     ``ValueError`` with no id, no role or no persona: a contact with none of the last two is one nothing
     restricts."""
+    user_id = _id(user_id)
     if not (_named(user_id) and _named(persona_id) and _named(guests.role)):
         raise ValueError("a contact that came through a room needs an id, a role and the room's persona")
     return guests.identity(
@@ -187,6 +188,7 @@ async def _read_participants(
 ) -> "tuple[str, tuple[str, ...], tuple[tuple[str, str], ...]]":
     """``(outcome, owner ids, (member id, phone) pairs)`` of a WhatsApp room, the outcome one of
     :data:`IMPORT_OUTCOMES`."""
+    group_id = _id(group_id)
     lists_members = getattr(channel, "group_participants", None) is not None
     if not lists_members and getattr(channel, "group_info", None) is None:
         return "no_channel", (), ()
@@ -254,6 +256,7 @@ async def import_members(
 
     Only the literal ``True`` is a yes in any of the switches. Raises ``ValueError`` when ``group`` is not a room
     of ``tenant_id``, and what ``resolve`` raises, before anything is written."""
+    tenant_id = _id(tenant_id)
     if not _named(tenant_id) or getattr(group, "tenant_id", None) != tenant_id:
         raise ValueError("the room is not one of this tenant's")
     outcome, owners, members = await _read_participants(channel, group.group_id, timeout=timeout)
@@ -355,6 +358,7 @@ async def known_room_members(tenant_id: str, room: str, *, spoke: "Iterable[tupl
     ``spoke`` is the ``(id, label)`` pairs of whoever wrote there (:func:`buffer_speakers`), and ``identities`` the
     tenant's directory, whose contacts carry the rooms they were imported into. One person in both, by the same
     id or the same ``person_key``, is ``both``. A directory that cannot be read leaves the speakers alone."""
+    tenant_id, room = _id(tenant_id), _id(room)
     out: "list[RoomMember]" = []
     by_id: "dict[str, int]" = {}
     by_key: "dict[str, int]" = {}
@@ -434,6 +438,7 @@ async def record_group_name_from_subject(
     application's prompt guard, gives it back unchanged, so nothing that would forge a line of a prompt is ever a
     room's name, and a guard that raises refuses it; no other room of the tenant has the same name, compared as
     ``fold(name, collapse_whitespace=True, strip=True)``. The write never replaces a name."""
+    tenant_id, group_id = _id(tenant_id), _id(group_id)
     subject = str(subject or "").strip()
     if not subject:
         return "no_subject"

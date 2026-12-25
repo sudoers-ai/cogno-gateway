@@ -379,6 +379,40 @@ async def test_a_room_of_another_tenant_is_refused_before_anything_is_asked(tena
     assert room.asked == [] and directory.wrote == [] and ROOM not in str(refused.value)
 
 
+async def test_a_tenant_or_a_room_said_as_a_number_is_the_same_one():
+    iris = Person("Iris Vale", user_id=num(1), extra={mem.IMPORTED_ROOMS_KEY: ["-100900"]})
+
+    class _Sevens:
+        def __init__(self):
+            self.asked = []
+
+        async def list_identities(self, tenant_id):
+            self.asked.append(tenant_id)
+            return [iris]
+    async def _nobody(tenant_id, _channel, _sender):
+        assert tenant_id == "7"
+    directory = _Sevens()
+    group = Group(7, -100900, persona_id="GUIDE", provider="whatsapp")
+    for tenant in (7, "7"):
+        report = await import_members(Room(BOT, STRANGER), tenant, group, directory, resolve=_nobody, person_key=key)
+        assert (report.outcome, report.not_registered) == ("ok", 1)
+        [member] = await known_room_members(tenant, -100900, spoke=(), identities=directory, person_key=key)
+        assert member.source == "imported"
+    assert directory.asked == ["7", "7"]
+    room = Room(BOT, KNOWN)
+    await mem.read_group_owner_ids(room, -100900)
+    await only_those_there_now(room, -100900, [RoomMember(num(1), "C", "imported")], person_key=key)
+    assert room.asked == ["-100900", "-100900"]                         # a channel is always asked in text
+    assert mem.contact_groups(iris.extra, {-100900: "Kites"}, fold=fold) == [{"group_id": "-100900", "name": "Kites"}]
+    born = mem.guest_with_room_persona(5500, persona_id="GUIDE", provider="telegram", guests=VISITORS)
+    assert (born.user_id, born.label) == ("5500", "New reader 5500")
+    # a room is never «another room with the same name» because its id came as a number
+    store = InMemoryGroupStore()
+    await store.upsert(Group("7", "-100900", "Chess"))
+    assert await mem.record_group_name_from_subject(store, 7, -100900, "Chess", max_chars=40, guard=str,
+                                                    fold=fold) == "kept"
+
+
 async def test_who_cannot_be_looked_up_stops_the_import_before_a_write():
     directory = Directory(fails=["list"])
     with pytest.raises(RuntimeError):

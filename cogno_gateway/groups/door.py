@@ -28,7 +28,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Iterable, Optional, Union
 
-from cogno_gateway.groups.registry import _DOORS, SERVED_TRIGGERS, Group, GroupStore, _named, _number
+from cogno_gateway.groups.registry import (_DOORS, SERVED_TRIGGERS, Group, GroupStore, _id, _named,
+                                           _number)
 
 __all__ = [
     "GroupDoor",
@@ -171,24 +172,26 @@ class GroupDoor:
     def invalidate(self, tenant_id: str) -> None:
         """Forget what this door read of ``tenant_id``, a read still on its way included: the next message
         reads the store."""
+        tenant_id = _id(tenant_id)
         self._forgotten[tenant_id] = self._forgotten.get(tenant_id, 0) + 1
         self._cache.pop(tenant_id, None)
 
     def known(self, tenant_id: str, room: str) -> bool:
         """Is ``room``, open or not, in what this door HOLDS of the tenant? Never reads the store: a tenant not
         read yet, or read too long ago, is ``False``."""
-        hit = self._held(tenant_id, self._clock())
-        return hit is not None and room in hit[1]
+        hit = self._held(_id(tenant_id), self._clock())
+        return hit is not None and _id(room) in hit[1]
 
     async def known_fresh(self, tenant_id: str, room: str) -> "Optional[bool]":
         """Is ``room`` one of the tenant's? :meth:`known`, on what is read now when nothing recent is held.
         ``None`` when the store cannot be read, and then nothing should be registered blind."""
-        now = self._clock()
+        tenant_id, now = _id(tenant_id), self._clock()
         hit = self._held(tenant_id, now) or await self._read(tenant_id, now)
-        return None if hit is None else room in hit[1]
+        return None if hit is None else _id(room) in hit[1]
 
     async def room(self, tenant_id: str, room: str) -> "Optional[Group]":
         """The room's row when the door is OPEN for it (:func:`room_is_open`), else ``None``."""
+        tenant_id, room = _id(tenant_id), _id(room)
         if not self._switched_on() or not _named(tenant_id) or not _named(room):
             return None
         now = self._clock()
@@ -342,6 +345,7 @@ def engage_session_id(session_prefix: str, author_id: str) -> str:
     own, so that it never touches what the member's own session in the room holds; and who wrote, at the end,
     so that erasing the person takes it. Raises ``ValueError`` without a prefix or an author, whose session
     would be shared by everybody."""
+    author_id = _id(author_id)
     if not _named(session_prefix) or not _named(author_id):
         raise ValueError("a spontaneous session needs the room's prefix and an author")
     return f"{session_prefix}engage:{author_id}"

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -121,6 +122,35 @@ async def test_a_row_that_names_no_tenant_or_no_room_is_not_kept(tenant, room):
     store.put_policy(Group(tenant, room, enabled=True))
     assert await store.record_presence(tenant, room, present=True, name="", at=1.0) is None
     assert await store.list_groups(tenant) == []
+
+
+@pytest.mark.parametrize("tenant, room", [(7, -100900), ("7", "-100900"), (7, "-100900"), ("7", -100900)],
+                         ids=["numbers", "text", "tenant-number", "room-number"])
+async def test_an_id_that_came_as_a_number_is_the_same_id_as_its_text(tenant, room):
+    row = Group(tenant, room)
+    assert (row.tenant_id, row.group_id) == ("7", "-100900") and row == Group("7", "-100900")
+    store = InMemoryGroupStore()
+    await store.upsert(row)
+    assert await store.update_policy(tenant, room, {"enabled": True}) is not None
+    assert await store.record_bot_lid(tenant, room, "9@lid") is not None
+    assert await store.record_name_if_empty(tenant, room, "Choir") is not None
+    assert (await store.record_presence(tenant, room, present=True, name="Other", at=1.0)).name == "Choir"
+    assert await _member(store, _event("left", room=room), tenant=tenant) == "left"
+    for asked in (7, "7"):
+        [kept] = await store.list_groups(asked)
+        assert (kept.enabled, kept.name, kept.bot_lid) == (False, "Choir", "9@lid")
+    assert await store.delete(tenant, room) is True and await store.list_groups("7") == []
+    heard = _event(channel="whatsapp", room=room)
+    assert await reg.record_room_from_message(store, tenant, heard, flag=True) == "registered"
+    assert [g.group_id for g in await store.list_groups("7")] == ["-100900"]
+
+
+def test_what_is_no_id_names_nothing():
+    known = uuid.UUID(int=7)
+    assert Group(known, ROOM) == Group(str(known), ROOM)
+    for value in (None, True, 1.5, b"7", ["7"], object()):
+        row = Group(value, value)
+        assert (row.tenant_id, row.group_id) == ("", ""), value
 
 
 async def test_an_edit_writes_the_policy_fields_and_nothing_else():

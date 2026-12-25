@@ -278,6 +278,18 @@ async def test_every_door_of_the_process_forgets_a_tenant_at_once_and_only_that_
         assert await door.room(OTHER, ROOM) == theirs                   # nobody said that one changed
 
 
+async def test_a_door_that_heard_a_number_forgets_the_same_tenant_said_as_text():
+    for held_as, closed_as in ((7, "7"), ("7", 7)):
+        store = _Store(dataclasses.replace(OPEN, tenant_id="7", group_id="-100900"))
+        door = GroupDoor(store, flag=True, cache_s=1e9, recheck_s=1e9)
+        assert await door.room(held_as, -100900) is not None and await door.room(held_as, "-100900") is not None
+        assert door.known(closed_as, -100900) is True and await door.known_fresh(closed_as, -100900) is True
+        assert store.reads == 1                                         # one tenant, held once
+        store.rows = []
+        invalidate_doors(closed_as)
+        assert await door.room(held_as, -100900) is None                # shut at the next message
+
+
 async def test_a_read_that_crosses_the_closing_of_a_room_never_leaves_it_open():
     store = _Store(OPEN)
     door = GroupDoor(store, flag=True, cache_s=1e9, recheck_s=1e9)
@@ -485,6 +497,13 @@ def test_a_spontaneous_session_is_the_rooms_and_the_authors():
         with pytest.raises(ValueError) as refused:
             engage_session_id(prefix, author)
         assert "author-1" not in str(refused.value)
+
+
+def test_an_author_said_as_a_number_has_the_session_of_its_text():
+    assert engage_session_id("a:r:", 42) == engage_session_id("a:r:", "42") == "a:r:engage:42"
+    for nobody in (True, 1.5, b"42"):
+        with pytest.raises(ValueError):
+            engage_session_id("a:r:", nobody)
 
 
 async def test_one_lock_per_room_keeps_two_turns_from_passing_the_same_reading():

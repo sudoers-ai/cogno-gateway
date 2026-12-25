@@ -35,6 +35,7 @@ from decimal import Decimal
 from itertools import islice
 from numbers import Real
 from typing import Any, Awaitable, Callable, Mapping, Optional, Protocol, runtime_checkable
+from uuid import UUID
 
 __all__ = [
     "BOT_LEFT",
@@ -105,13 +106,23 @@ GROUP_TOGGLE_VALUES: "tuple[str, ...]" = ("", "on", "off")
 MAX_ROOM_MEMBERS = 10_000
 
 
+def _id(value: Any) -> str:
+    """An id as the TEXT every row and cache here is keyed by. A provider or a driver may hand the same one over
+    as a number, and a room closed under ``"7"`` must not go on answering under ``7``. What is no id is ``""``."""
+    if isinstance(value, str):
+        return value
+    return str(value) if isinstance(value, (int, UUID)) and not isinstance(value, bool) else ""
+
+
 @dataclass(frozen=True)
 class Group:
     """One room of one tenant, and its policy. The defaults are the ones that do the least: a row read
     without a field is a room that does not do what that field allows.
 
     Out of the ``repr``: the room's id, its name, its scope, the bot's id in it and the webhook key, which
-    belong to the customer or to the wiring, so that a logged or failing :class:`Group` shows none."""
+    belong to the customer or to the wiring, so that a logged or failing :class:`Group` shows none.
+
+    Both ids are text, whatever they came as, and ``""`` when they were no id."""
 
     tenant_id: str
     group_id: str = field(repr=False)
@@ -152,6 +163,10 @@ class Group:
     chatty: bool = False
     #: The agent may learn from what registered members write in the room.
     learn: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "tenant_id", _id(self.tenant_id))
+        object.__setattr__(self, "group_id", _id(self.group_id))
 
 
 #: The fields an operator's edit may write, and nothing else: a store builds its UPDATE from THIS tuple,
@@ -253,7 +268,7 @@ class InMemoryGroupStore:
         return group
 
     async def list_groups(self, tenant_id: str) -> "list[Group]":
-        return [g for (tenant, _room), g in self._by_key.items() if tenant == tenant_id]
+        return [g for (tenant, _room), g in self._by_key.items() if tenant == _id(tenant_id)]
 
     async def upsert(self, group: Group) -> None:
         prior = self._by_key.get((group.tenant_id, group.group_id))
@@ -264,7 +279,7 @@ class InMemoryGroupStore:
             self._keep(replace(prior, name=group.name))
 
     async def delete(self, tenant_id: str, group_id: str) -> bool:
-        return self._by_key.pop((tenant_id, group_id), None) is not None
+        return self._by_key.pop((_id(tenant_id), _id(group_id)), None) is not None
 
     def put_policy(self, group: Group) -> None:
         """Write a row WHOLE, policy included: the way a test opens a room. Not part of the contract."""
@@ -272,7 +287,7 @@ class InMemoryGroupStore:
 
     async def update_policy(self, tenant_id: str, group_id: str,
                             fields: "Mapping[str, Any]") -> "Optional[Group]":
-        prior = self._by_key.get((tenant_id, group_id))
+        prior = self._by_key.get((_id(tenant_id), _id(group_id)))
         if prior is None:
             return None
         return self._keep(replace(prior, **{k: v for k, v in fields.items() if k in POLICY_FIELDS}))
@@ -281,7 +296,7 @@ class InMemoryGroupStore:
                               provider: str = "telegram", channel_key: str = "") -> "Optional[Group]":
         """Present: a room nobody knew is written closed; a known one keeps its policy, name, provider and
         key, and only its presence moves. Left: the room is closed, and one never registered stays so."""
-        prior = self._by_key.get((tenant_id, group_id))
+        prior = self._by_key.get((_id(tenant_id), _id(group_id)))
         if not present:
             if prior is None:
                 return None
@@ -294,11 +309,11 @@ class InMemoryGroupStore:
         return self._keep(replace(prior, bot_presence=BOT_PRESENT, bot_presence_at=at))
 
     async def record_bot_lid(self, tenant_id: str, group_id: str, lid: str) -> "Optional[Group]":
-        prior = self._by_key.get((tenant_id, group_id))
+        prior = self._by_key.get((_id(tenant_id), _id(group_id)))
         return None if prior is None else self._keep(replace(prior, bot_lid=str(lid or "")))
 
     async def record_name_if_empty(self, tenant_id: str, group_id: str, name: str) -> "Optional[Group]":
-        prior = self._by_key.get((tenant_id, group_id))
+        prior = self._by_key.get((_id(tenant_id), _id(group_id)))
         if prior is None or prior.name:
             return None
         return self._keep(replace(prior, name=str(name or "")))
@@ -343,6 +358,7 @@ async def record_membership(store: "Optional[GroupStore]", tenant_id: str, msg: 
     :func:`~cogno_gateway.groups.members.record_group_name_from_subject` can name it from the title after
     asking everything a name is asked. ``name_from_title`` stores what it makes of the title with none of
     those questions."""
+    tenant_id = _id(tenant_id)
     membership = getattr(msg, "membership", None)
     status = getattr(membership, "status", None)
     room = str(getattr(msg, "conversation_id", "") or "")
@@ -388,6 +404,7 @@ async def record_room_from_message(store: "Optional[GroupStore]", tenant_id: str
     Nothing of the message is read or kept but the room's id: no author and no text. Ask
     :meth:`~cogno_gateway.groups.door.GroupDoor.known_fresh` first, so that a room is written once, at its
     birth. A store that raises is logged by class, and the room stays unknown and silent."""
+    tenant_id = _id(tenant_id)
     if flag is not True:
         return "switch_off"
     if store is None or not hasattr(store, "record_presence"):
