@@ -8,6 +8,8 @@ from the same person in the meantime joins it.
 **It waits for quiet, not for a fixed time.** Each message starts the wait again; a contact who is typing holds
 the window open, and one who stops starts the wait from that moment. Three limits bound it: ``wait_s`` of
 quiet, ``max_s`` since the last message whatever the typing says, and ``absolute_max_s`` since the first.
+A fourth, ``max_messages``, bounds what one turn joins: the message after the last that fits opens a window of
+its own.
 
 **Presence moves the deadline and never creates one.** Many channels do not report typing, and a contact may
 have turned it off, so its absence means "not known". Those degrade to the plain wait.
@@ -61,6 +63,7 @@ class PendingBurst:
     team_closed: bool = False                # closed by ``fire``: a person of the team answered
     notes: dict = field(default_factory=dict, repr=False)
     notes_at: dict = field(default_factory=dict, repr=False)
+    before: "Optional[PendingBurst]" = field(default=None, repr=False)      # full, and its owner still inside
 
     def keep(self, notes: "Optional[Mapping[str, Any]]", received_at: "Optional[datetime]") -> None:
         """Keep a message's records, in each slot the one whose message ARRIVED last. A message joins when
@@ -79,8 +82,9 @@ class InboundWindow:
     Every limit is the caller's: ``wait_s`` (zero or less turns the window off, and :meth:`collect` then
     returns each text at once), ``max_s`` (never under ``wait_s``), ``absolute_max_s``, and
     ``close_wait_s``, how long :meth:`fire_and_wait` waits for the owner. A value that is not a finite number
-    raises ``ValueError``. ``max_messages`` closes a window that holds that many; ``None`` leaves only the
-    time to bound it.
+    raises ``ValueError``. ``max_messages`` is the most one window joins: with that many it closes, and a
+    message that arrives before its owner has left opens the next one. ``None`` leaves only the time to bound
+    it.
 
     ``digest`` writes the conversation key in a log line, because the key ends in the contact's id."""
 
@@ -106,7 +110,14 @@ class InboundWindow:
 
     def is_open(self, session_id: str) -> bool:
         """Whether a message of this conversation would join a window (``adopt_only`` of :meth:`collect`)."""
-        return session_id in self._open
+        return self._joinable(session_id) is not None
+
+    def _joinable(self, session_id: str) -> "Optional[PendingBurst]":
+        burst = self._open.get(session_id)
+        return None if burst is None or self._full(burst) else burst
+
+    def _full(self, burst: PendingBurst) -> bool:
+        return self._max_messages is not None and len(burst.texts) >= self._max_messages
 
     def touch(self, session_id: str, *, producing: bool) -> None:
         """The contact is typing (``producing``) or has stopped. With no window open, nothing.
@@ -145,17 +156,17 @@ class InboundWindow:
         """Close the window now without waiting: a person of the team answered this conversation. The owner
         learns it from ``out["team_closed"]``."""
         burst = self._open.get(session_id)
-        if burst is None:
-            return
-        burst.team_closed = True
-        self._close(burst)
+        while burst is not None:
+            burst.team_closed = True
+            self._close(burst)
+            burst = burst.before
 
     def _join(self, burst: PendingBurst, text: str, claims: list,
               notes: "Optional[Mapping[str, Any]]", received_at: "Optional[datetime]") -> None:
         burst.texts.append(text)
         burst.claims.extend(claims)
         burst.keep(notes, received_at)
-        if self._max_messages is not None and len(burst.texts) >= self._max_messages:
+        if self._full(burst):
             self._close(burst)
         elif not burst.closing:
             now = self._now()
@@ -183,7 +194,7 @@ class InboundWindow:
             return text
         if not session_id:
             return None if adopt_only else text
-        burst = self._open.get(session_id)
+        burst = self._joinable(session_id)
         if burst is not None:
             self._join(burst, text, claims, notes, received_at)
             return None
@@ -194,9 +205,9 @@ class InboundWindow:
         ceiling = min(now + self._max, hard)
         burst = PendingBurst(texts=[text], claims=claims, deadline=min(now + self._wait, ceiling),
                              ceiling=ceiling, woke=asyncio.Event(), closed=asyncio.Event(),
-                             hard_ceiling=hard)
+                             hard_ceiling=hard, before=self._open.get(session_id))
         burst.keep(notes, received_at)
-        if self._max_messages == 1:
+        if self._full(burst):
             self._close(burst)
         self._open[session_id] = burst
         waited = False
@@ -204,7 +215,9 @@ class InboundWindow:
             await self._quiet(burst)
             waited = True
         finally:
-            self._open.pop(session_id, None)
+            if self._open.get(session_id) is burst:
+                del self._open[session_id]
+            burst.before = None
             burst.closed.set()
             if not waited:
                 # The provider was answered long ago and will not deliver this again: say what is lost.

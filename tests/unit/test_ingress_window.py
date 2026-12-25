@@ -212,6 +212,62 @@ def test_a_window_that_is_full_fires_and_typing_does_not_reopen_it():
     assert play(scenario) == ("x", 1.0)
 
 
+@pytest.mark.parametrize("sent,most,turns", [(5001, 20, 251), (40, 20, 2), (41, 20, 3), (3, 1, 3)])
+def test_no_turn_joins_more_than_the_most_it_may(sent, most, turns):
+    """All of them at once, before the first owner has had a chance to leave."""
+    async def scenario(make, elapsed):
+        window, owned, order = make(max_messages=most), [[f"c{i}"] for i in range(sent)], []
+
+        async def one(i):
+            text = await window.collect(FERN, str(i), claims=owned[i])
+            if text is not None:
+                order.append(text)
+                return text, owned[i]
+
+        got = [r for r in await asyncio.gather(*(one(i) for i in range(sent))) if r is not None]
+        assert not window.is_open(FERN) and window._open == {}
+        return got, order, elapsed()
+
+    got, order, ended = play(scenario)
+    assert len(got) == turns and max(len(text.split("\n")) for text, _ in got) == most
+    assert "\n".join(order) == "\n".join(str(i) for i in range(sent))              # every text, once, in order
+    assert [claim for _, claims in got for claim in claims] == [f"c{i}" for i in range(sent)]
+    assert ended == (0.0 if sent % most == 0 else 5.0)               # the last one is not full, and waits
+
+
+def test_a_message_that_may_only_join_does_not_join_a_full_window():
+    async def scenario(make, elapsed):
+        window = make(max_messages=2)
+        owner = start(window, "a")
+        await asyncio.sleep(1)
+        assert await window.collect(FERN, "b", claims=[]) is None
+        assert not window.is_open(FERN)
+        claims = []
+        assert await window.collect(FERN, "c", claims=claims, adopt_only=True) is None
+        return await owner, elapsed()
+
+    assert play(scenario) == ("a\nb", 1.0)
+
+
+def test_closing_reaches_a_full_window_and_the_one_after_it():
+    async def scenario(make, elapsed):
+        window, outs = make(max_messages=2), [{}, {}, {}]
+        first = start(window, "a", out=outs[0])
+        await asyncio.sleep(1)
+        assert await window.collect(FERN, "b", claims=[]) is None
+        second = start(window, "c", out=outs[1])
+        await asyncio.sleep(0)
+        window.fire(FERN)                                            # neither owner has left yet
+        assert await asyncio.gather(first, second) == ["a\nb", "c"]
+        later = start(window, "d", out=outs[2])
+        await asyncio.sleep(1)
+        await window.fire_and_wait(FERN)
+        assert await later == "d"
+        return [out["team_closed"] for out in outs], elapsed()
+
+    assert play(scenario) == ([True, True, False], 2.0)
+
+
 # ── closing it ──
 def test_closing_waits_for_the_owner_to_leave():
     async def scenario(make, elapsed):
