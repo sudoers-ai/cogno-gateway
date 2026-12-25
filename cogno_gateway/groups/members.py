@@ -251,7 +251,8 @@ async def import_members(
       how an application without a ceiling says so, and a room of thousands is then thousands of contacts;
     * the bot was recognised among the participants. When it was not, it is one of the strangers;
       ``register_without_seeing_the_bot=True`` creates them all the same, the bot's own number with them;
-    * no contact has that id already, whatever channel it belongs to. ``register_over_a_contact=True`` creates
+    * no contact is that person already, by either of their ids as it is written or by its ``person_key``,
+      whatever channel the contact belongs to and blocked or not. ``register_over_a_contact=True`` creates
       without looking, and what was kept under that id, role included, is replaced.
 
     Only the literal ``True`` is a yes in any of the switches. Raises ``ValueError`` when ``group`` is not a room
@@ -299,11 +300,16 @@ async def import_members(
     may_create = (apply is True and register is True and guests is not None and _named(group.persona_id)
                   and hasattr(directory, "upsert") and bool(strangers)
                   and (len(people) < len(members) or register_without_seeing_the_bot is True))
-    taken: "set[str]" = set(contacts)
+
+    def _spelled(*ids: str) -> "set[str]":
+        """Each id as it is written and by its key, which another spelling of it shares."""
+        return {form for i in ids for form in (i, person_key(strip_device_suffix(i)))} - {""}
+
+    taken = _spelled(*contacts)
     if may_create and register_over_a_contact is not True:
         try:
-            taken |= {str(getattr(i, "user_id", "") or "")
-                      for i in await directory.list_identities(tenant_id)}
+            taken |= _spelled(*(str(getattr(i, "user_id", "") or "")
+                                for i in await directory.list_identities(tenant_id)))
         except Exception as exc:  # noqa: BLE001 — who is there cannot be told: replace nobody
             logger.warning("event=group_member_create_failed error=%s", type(exc).__name__)
             may_create = False
@@ -312,8 +318,9 @@ async def import_members(
     left_out: "list[str]" = []
     for mid, phone in strangers:
         number = _reachable_number(phone) if may_create else ""
-        if guests is not None and number and number not in taken and (ceiling is None or registered < ceiling):
-            taken.add(number)
+        who = _spelled(number, mid) if number else set()
+        if guests is not None and who and not who & taken and (ceiling is None or registered < ceiling):
+            taken |= who
             try:
                 await directory.upsert(tenant_id, guest_with_room_persona(
                     number, persona_id=group.persona_id, provider=group.provider, guests=guests,

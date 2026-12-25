@@ -323,6 +323,48 @@ async def test_creating_never_replaces_a_contact_of_another_channel():
     assert report.registered == 1 and directory.people[num(2) + HOST].role == "visitor"
 
 
+async def _hides_the_blocked(*_a):
+    """An application whose entry does not answer for a contact somebody blocked."""
+    return None
+
+
+@pytest.mark.parametrize("kept_as", [num(2), "+" + num(2), num(2) + HOST, num(2) + HOST.upper(), f" {num(2)} ",
+                                     num(2) + ":3" + HOST, "2@lid", "2@LID", " 2@lid"],
+                         ids=["digits", "plus", "phone-id", "upper-case", "spaces", "device", "hidden-id",
+                              "hidden-upper", "hidden-spaces"])
+async def test_a_blocked_contact_kept_under_another_spelling_is_never_created_again(kept_as):
+    blocked = Person("Lee", user_id=kept_as, extra={"is_enabled": False})
+    directory = Directory(blocked)
+    for listed in (STRANGER, ("2@lid", num(2)), ("2@lid", num(2) + ":7" + HOST)):
+        report = await import_members(Room(BOT, listed, SECOND_STRANGER), T, GROUP, directory, person_key=key,
+                                      resolve=_hides_the_blocked, **CREATE)
+        assert report.registered + report.not_registered == 2 and report.not_registered >= 1, listed
+    assert set(directory.people) == {kept_as, num(3) + HOST}
+    assert directory.people[kept_as] is blocked and blocked.extra == {"is_enabled": False}
+
+
+async def test_a_blocked_contact_that_is_found_is_linked_and_stays_blocked():
+    blocked = _known(is_enabled=False)
+    directory = Directory(blocked)
+    report = await _import(Room(BOT, KNOWN), directory, **CREATE)
+    assert (report.linked, report.registered) == (1, 0) and set(directory.people) == {"+" + num(1)}
+    assert blocked.extra == {"is_enabled": False, mem.IMPORTED_ROOMS_KEY: [ROOM]}
+
+
+async def test_one_number_listed_in_two_spellings_is_one_contact_and_no_key_is_nobodys():
+    twice = Room(BOT, STRANGER, ("6@lid", "+" + num(2)), ("2@lid", num(4)))
+    for over in (False, True):
+        directory = Directory()
+        report = await _import(twice, directory, register_over_a_contact=over, **CREATE)
+        assert (report.registered, report.not_registered) == (1, 2) and set(directory.people) == {num(2) + HOST}
+    # an application whose rule knows none of these ids: each is told apart by its own text
+    directory = Directory(Person("Lee", user_id=num(2) + HOST))
+    report = await import_members(Room(STRANGER, SECOND_STRANGER, owners=()), T, GROUP, directory,
+                                  resolve=_hides_the_blocked, person_key=lambda _id: "",
+                                  register_without_seeing_the_bot=True, **CREATE)
+    assert report.registered == 1 and directory.wrote == [(T, num(3) + HOST)]
+
+
 async def test_when_the_directory_cannot_be_read_nobody_is_created(caplog):
     directory = Directory(fails=["list"])
 
