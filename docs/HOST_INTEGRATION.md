@@ -30,6 +30,8 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Who is held to that rule, and the mark on the stored row | **host** |
 | The key in a webhook's path, the live channel it opens, the key of a conversation, the wait that joins a burst (`ingress`) | **gateway** |
 | Where the channels and the contacts are kept, the numbers of that wait, the record of a message whose sender is ambiguous | **host** |
+| The lines, the bot's own message ids, the pause and the longer history of a group room, and what a purge of them reaches (`rooms`) | **gateway** |
+| Every limit and retention of a room, the table of the longer history, the words of a pause, what happens to a message deleted in the chat | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -749,3 +751,74 @@ await sync_channel(registry, store, tenant_id, provider, build=build)          #
   poll is still open, are yours to check before you store it.
 - **The registry lives in one process.** With several workers, tell the others after a save, or a replaced key
   keeps working in them until they restart.
+
+---
+
+## 9. What a room remembers
+
+`cogno_gateway.rooms` keeps other people's text, so no limit and no retention has a default. Build the pieces
+once, when the process starts:
+
+```python
+from cogno_gateway.rooms.buffer import RedisRoomBuffer, RoomLimits
+from cogno_gateway.rooms.history import KeepingRoomBuffer, history_expiry_sweeper
+from cogno_gateway.rooms.keys import PERSON, KeyFamily, RoomKeys
+
+keys = RoomKeys(room_prefix="room", private_prefix="dm",
+                families=(KeyFamily("outbox", PERSON),))              # every OTHER key you write, or ()
+limits = RoomLimits(lines=12, lines_ttl_s=4 * 3600, line_chars=500, bot_ids=1000, bot_ids_ttl_s=7 * 86400,
+                    offtopic_hits=3, offtopic_window_s=600, mute_ttl_s=1800, slot_chars=1000)
+buffer = RedisRoomBuffer(redis_client, keys=keys, limits=limits)
+
+# only if some rooms keep a longer history:
+buffer = KeepingRoomBuffer(buffer, my_history_store, enabled=history_is_on, redact=mask_personal_data,
+                           max_chars=500)
+sweep = history_expiry_sweeper(my_history_store, retention_days=30, loaded_retention_days=180)   # run it daily
+```
+
+**What it does not do for you**
+
+- **A message deleted in the chat is not removed.** The package does not hear of the deletion, so the text stays in
+  the room's lines until newer ones push it out or the room goes quiet for `lines_ttl_s`, and in the longer history
+  until its retention ends, unless you call a removal. The removals it offers are of a person, a room or a tenant
+  (`purge_author`, `purge_room`, `purge_tenant`); there is none of one message. If a deletion in the chat must
+  reach the history, delete that row from your own table, by tenant, channel, room and message id.
+- **A redelivery is recognised for `lines_ttl_s`, counted from the first delivery.** That is four hours with the
+  numbers above, and a new line in the room does not extend it. Inside that time a message delivered again adds
+  nothing, even after its line was purged. After it, the same delivery is new: it can duplicate a line that is
+  still in the room, or bring back text that was purged. Give `lines_ttl_s` at least the time your provider goes on
+  retrying. A purge of the whole tenant forgets the ids at once.
+- **It does not know which members are bots.** What reaches `append` is kept: leave them out before you call it.
+
+**What you provide**
+
+- **Keys.** Build ONE `RoomKeys` per deployment. `families` is required: list every other key family you write
+  about a room, a person or a tenant (`KeyFamily(prefix, shape)`), or say `()`. A family that is not listed
+  outlives the purge. Write those keys with `RoomKeys.family_key`, so their ids are encoded like the rest; it
+  raises `RoomKeyError` for an id that is blank or is neither text nor a whole number. There is no other way to
+  spell a key, and nothing is migrated: a key written another way is never read and leaves by its own TTL.
+- **Redis 6.2 or later** (`GETDEL`), with an asyncio client that has `pipeline(transaction=True)`. **Not Redis
+  Cluster**: a room's lines and the bot's ids are written in one transaction, and the purge of a person runs a
+  script over both keys, which a cluster may hold on different nodes.
+- **The table of the longer history** is yours, behind `GroupHistoryStore`. A room is a tenant, a channel and an id,
+  so the CHANNEL belongs in the primary key: `(tenant_id, channel, group_id, message_id)`. Without it, two channels
+  that give a room and a message the same ids share one row, and the second line is lost. Every method
+  about a room filters by the three; `purge_room_id` alone takes a room's id out of every channel.
+  `InMemoryGroupHistoryStore` shows each answer, and is for development and tests.
+
+**What to decide**
+
+- **A purge that raised did not finish.** `purge_author`, `purge_room` and `purge_tenant` raise when a store does
+  not answer; run them again. With the longer history, `RoomPurgeError.stores` names which half failed.
+  `swallow_purge_errors=True` hides a failure of the longer history: whoever asked for the erasure is told it
+  happened when it did not.
+- **The pause.** `mute_state` answers `MUTED`, `CLEAR` or `UNKNOWN`. There is no default: decide what your bot
+  does when the store is down. Reading `UNKNOWN` as "not paused" talks to somebody you promised silence.
+  `company_toggle` raises `ToggleUnreadable` for the same reason, unless you pass `unreadable_as_absent=True`.
+- **Mentions.** `allowed` marks the author, and other people only for a role in `team_roles`, or for a send with
+  no author when you say `team_send=True`. `named_in_notice` and `place_named` read names with your
+  `NameReader`. A name of two members calls neither: `named_in_notice(...).ambiguous` says who they are, so that
+  you can ask.
+
+`tests/integration/test_rooms_redis.py` runs the Redis buffer against a real server when
+`COGNO_GATEWAY_TEST_REDIS_URL` names one for tests, and is skipped without it.

@@ -349,6 +349,44 @@ Import each part by its module: `window` joins a burst of messages into one turn
 delivery before its background task exists, `directory` finds the contact behind a sender. What a host passes to
 each is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#8-many-tenants-one-webhook-route).
 
+## What a room remembers
+
+`cogno_gateway.rooms` is the memory of a group chat: what was said lately, which messages were the bot's own, who
+is paused and, for a room that opted in, a longer history. Every limit is yours to give, and no key is written
+without an end.
+
+```python
+import asyncio
+
+from cogno_gateway.rooms.buffer import InMemoryRoomBuffer, RoomLimits, RoomLine
+from cogno_gateway.rooms.helpers import best_effort_replied_to_bot, record_bot_send
+from cogno_gateway.rooms.keys import RoomKeys
+from cogno_gateway.types import SendResult
+
+keys = RoomKeys(room_prefix="room", private_prefix="dm", families=())
+limits = RoomLimits(lines=12, lines_ttl_s=3600, line_chars=500, bot_ids=1000, bot_ids_ttl_s=86400,
+                    offtopic_hits=3, offtopic_window_s=600, mute_ttl_s=1800, slot_chars=1000)
+
+
+async def main() -> None:
+    room = ("acme", "telegram", "-1001")
+    buffer = InMemoryRoomBuffer(keys=keys, limits=limits)      # RedisRoomBuffer(client, ...) in production
+    await buffer.append(*room, RoomLine("m1", "u1", "Ana", "what time is the class?", ts=1.0))
+    await record_bot_send(buffer, *room, sent=SendResult(ok=True, message_ids=["m2"]), text="At seven.",
+                          bot_label="assistant", answered="u1")
+    print([f"{line.author_label}: {line.text}" for line in await buffer.recent(*room)])
+    print(await best_effort_replied_to_bot(buffer, *room, stanza_id="m2"))
+    print(await buffer.purge_author("acme", "u1"))             # her line, and the bot's answer to her
+
+
+asyncio.run(main())
+```
+
+`history` is the long store. It is off until the deployment and the room both turn it on, and then it keeps the text
+of a room for as many days as you say. **A message somebody deletes in the chat stays in it**: nothing here hears of
+the deletion. That, how long a redelivery is recognised, and what your own table needs are in
+[`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#9-what-a-room-remembers).
+
 ## Install
 
 ```bash

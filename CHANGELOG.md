@@ -31,6 +31,24 @@
   it out: the widget is open.
 
 ### Added
+- **`cogno_gateway.rooms`: a room's short memory, and what a bot may do in it.** Imported by its path
+  (`from cogno_gateway.rooms.buffer import RoomLine`); no limit and no retention has a default.
+  - `keys` builds every key of a room and answers what a purge may delete. The tenant and the room are required
+    everywhere; an id is encoded, always, so that no separator or pattern inside it can name somebody else's key;
+    and every other family a host writes must be declared for the purges to reach it.
+  - `buffer`: the last lines of a room, once per message, the bot's own message ids, the off-topic counter, the
+    pause and one-shot values, in memory or over Redis (6.2 or later, not Cluster). Each key is written together
+    with its TTL. Purges by person, room and tenant. A redelivery is recognised for `lines_ttl_s` from the first
+    delivery.
+  - `history`: the opt-in long store, by tenant, channel and room. Text is masked before it is cut, and a purge
+    that fails says so. A message deleted in the chat is not removed from it by the package.
+  - `offtopic` pauses whoever keeps leaving the subject, and says "not known" when the store does not answer.
+    `mentions` decides who a message may mark and places the mark; a name of two members marks neither.
+  - `helpers` and `lock` are the doors a turn uses, and none of them costs the turn.
+  - New log events: `group_room_buffer_failed`, `group_room_digest_failed`, `group_room_lock_timeout`,
+    `group_room_busy_record_failed`, `group_offtopic_store_failed`, `group_author_muted`,
+    `private_author_muted`, `group_history_write_failed`, `group_history_read_failed`,
+    `group_history_expired`. None carries a room, a person, a tenant or a piece of text.
 - **`cogno_gateway.ingress`: everything between a webhook's door and the turn it starts.** Imported by its
   path (`from cogno_gateway.ingress.factory import build_channel`); every module is safe by default, and what
   relaxes a check is an option with a name.
