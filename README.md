@@ -126,6 +126,15 @@ is what the file SAYS: never use it to identify a person or to authorise anythin
 in time are left out and counted in `backdated` and `left_out`; a file with many of them is one to ask
 about.
 
+## What a host keeps of a reaction, a poll and a photo
+
+The adapters hand a host an event; three small modules say what to keep of it. Each is a contract with
+an in-memory double for development and tests: the gateway still opens no database, so a host that runs
+more than one process brings its own adapter over one. Import them by module.
+
+- **`cogno_gateway.turn_reactions`**: `TurnReactionStore`, one standing 👍/👎 per (turn, member). In a
+  room every member has a vote, and the same member changing their mind replaces it.
+
 ## Reaching the provider: two budgets, and a family that answers
 
 A reply is lost the same way whether the provider refused it or the connection never finished

@@ -14,6 +14,9 @@
     fits the order cannot be told from a real one.
   - The file is untrusted: ceilings on bytes, lines and messages, nothing extracted to disk, and a
     refusal is `ExportRefused` with a closed `code` and never a word of the file.
+- **`cogno_gateway.turn_reactions`: one standing vote per (turn, member).** `TurnReactionStore` is the
+  contract and `InMemoryTurnReactionStore` its double for development and tests. A second reaction of
+  the same member replaces the first; a reactor with no id records nothing.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.

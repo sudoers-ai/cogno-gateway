@@ -19,6 +19,7 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Outbound **markup** — markdown bold into the channel's own dialect | **gateway** |
 | Reading an exported WhatsApp conversation (`cogno_gateway.whatsapp_export`) | **gateway** |
 | Who an exported name is, and which of its messages are kept | **host** |
+| What is kept of a member's reaction (`turn_reactions`) | **gateway** (the contract and an in-memory double) |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
