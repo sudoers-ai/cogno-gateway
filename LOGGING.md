@@ -151,8 +151,9 @@ veja `cogno/core/logging.py` no host como referência.
   `-` for a stored value that is not one.
   - **INFO on `event=inbound_accepted`, one per message: like `outbound_markup`, a declared exception to rule
     3.** Written before the 202 with `channel=`, `sender_sha=`, `message_id=` and `batched=`: a delivery whose
-    task dies has no other trace. A `message_id` (or `channel`) that is not shaped like an id goes as
-    `sha:<digest>`, because on a web widget the browser writes it.
+    task dies has no other trace. `message_id=` is `sha:<digest>` of the provider's id, which may have the
+    contact's number encoded in it, and which the browser writes on a web widget. A `channel` that is not
+    shaped like a name goes the same way.
   - WARNING on `event=inbound_window_slow_close` (`session_sha=`): a message that could not join a window
     stopped waiting for its owner, so the two may be answered out of order. WARNING on
     `event=inbound_window_aborted` (`session_sha=`, `buffered=`): the process stopped with messages waiting;

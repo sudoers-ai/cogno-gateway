@@ -2,6 +2,8 @@
 
 import inspect
 import logging
+import re
+from base64 import b64decode, b64encode
 from datetime import datetime, timezone
 from hashlib import sha256
 from types import SimpleNamespace as Fake
@@ -30,20 +32,39 @@ def digest(value):
 
 
 # ── the marks ──
-@pytest.mark.parametrize("message_id", ["41", "wamid.HBgM/a+b==", "3EB0A9-1:2_x", ""])
+#: An id shaped like the Cloud API's: the contact's number is inside it, in base64.
+ENCODED = "wamid." + b64encode(b"\x1d\x05\x12" + NUMBER.encode() + b"\x15\x02").decode()
+
+
+@pytest.mark.parametrize("message_id", ["41", ENCODED, "3EB0A9-1:2_x", 41])
 def test_the_marks_of_one_delivery_join(message_id):
-    who = digest(NUMBER)
+    who, which = digest(NUMBER), digest(str(message_id))
     assert delivery_mark("whatsapp", JID, message_id, digest=digest) == (
-        f"channel=whatsapp sender_sha={who} message_id={message_id}")
+        f"channel=whatsapp sender_sha={who} message_id=sha:{which}")
     assert outbound_mark("whatsapp", NUMBER, message_id, digest=digest) == (
-        f"channel=whatsapp to_sha={who} message_id={message_id}")
+        f"channel=whatsapp to_sha={who} message_id=sha:{which}")
+
+
+@pytest.mark.parametrize("nothing", ["", None])
+def test_a_message_with_no_id_says_so(nothing):
+    assert delivery_mark("web", "v1", nothing, digest=digest).endswith(" message_id=")
+    assert outbound_mark("web", "v1", nothing, digest=digest).endswith(" message_id=")
+
+
+def test_no_line_of_a_delivery_has_the_number_in_any_form(caplog):
+    assert NUMBER.encode() in b64decode(ENCODED.removeprefix("wamid."))
+    with caplog.at_level(logging.DEBUG, LOG):
+        scheduled(IngestResult(ACCEPTED, "door", None, [message(ENCODED)]))
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert ENCODED not in line and NUMBER not in line
+    assert all(NUMBER.encode() not in b64decode(part + "===") for part in re.findall(r"[A-Za-z0-9+/]{8,}", line))
 
 
 FORGED = "1\nevent=turn_finished tenant=moss"
 
 
 @pytest.mark.parametrize("message_id", [FORGED, "a b", "ana@example.com", "é", "x" * 201, "7\r", "tab\t"])
-def test_an_id_that_is_not_one_is_only_a_digest(message_id):
+def test_an_id_somebody_chose_is_only_a_digest(message_id):
     for mark in (delivery_mark("web", "v1", message_id, digest=digest),
                  outbound_mark("web", "v1", message_id, digest=digest)):
         assert mark.endswith(f" message_id=sha:{digest(message_id)}")
@@ -67,16 +88,16 @@ def test_a_mark_never_raises():
 
     assert delivery_mark("web", "v1", "a b", digest=broken) == "channel=web sender_sha= message_id=sha:"
     assert outbound_mark("web", "v1", "7", digest=broken, in_clear=broken) == (
-        "channel=web to_sha= message_id=7")
+        "channel=web to_sha= message_id=sha:")
 
 
 def test_a_recipient_is_in_clear_only_when_the_host_says_it_is_nobody():
     def shown(answer, recipient="probe-1"):
         return outbound_mark("web", recipient, "7", digest=digest, in_clear=lambda _: answer)
 
-    assert shown(True) == "channel=web to=probe-1 message_id=7"
+    assert shown(True) == f"channel=web to=probe-1 message_id=sha:{digest('7')}"
     for almost in (1, "yes", None, False):
-        assert shown(almost) == f"channel=web to_sha={digest('probe-1')} message_id=7"
+        assert shown(almost) == f"channel=web to_sha={digest('probe-1')} message_id=sha:{digest('7')}"
     for forged in ("p\nevent=x", "p q", "p\u2028"):
         assert "to_sha=" in shown(True, forged) and forged not in shown(True, forged)
 
@@ -106,7 +127,7 @@ def test_every_message_of_a_delivery_is_scheduled_and_marked(caplog):
         count, calls = scheduled(IngestResult(ACCEPTED, "door", first, [first, second]))
     assert count == 2 and calls == [(("door", first), {"batched": True}), (("door", second), {"batched": True})]
     assert [r.getMessage() for r in caplog.records] == [
-        f"event=inbound_accepted channel=whatsapp sender_sha={digest(NUMBER)} message_id={i} batched=True"
+        f"event=inbound_accepted channel=whatsapp sender_sha={digest(NUMBER)} message_id=sha:{digest(i)} batched=True"
         for i in ("m1", "m2")]
 
 

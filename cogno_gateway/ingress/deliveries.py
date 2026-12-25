@@ -7,9 +7,9 @@ readable: what a delivery came to (:class:`IngestResult`), the fields that join 
 (:func:`delivery_mark`, :func:`outbound_mark`), the one hand-over to the background
 (:func:`schedule_deliveries`), and whether it may still be given back (:class:`Committed`).
 
-**A mark never holds what a person wrote.** The contact goes as a digest. The message id is the provider's,
-but on a web widget the browser chooses it, so one that is not shaped like an id goes as a digest too: a line
-break in it would otherwise write a second line of somebody's choice.
+**A mark never holds what a person wrote, nor whom the message is from.** The contact goes as a digest, and so
+does the message id: a provider may encode the contact's number inside it, and on a web widget the browser
+chooses it. The digest is the same on every line of one delivery, which is all a join needs.
 """
 
 from __future__ import annotations
@@ -38,9 +38,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: What the ids of the known providers are made of. No ``@``: an id with a contact's address in it is
-#: personal data.
-_ID_SHAPE = re.compile(r"[A-Za-z0-9._:=+/-]{0,200}")
+#: What a channel's name is made of.
+_NAME_SHAPE = re.compile(r"[A-Za-z0-9._:=+/-]{0,200}")
 
 
 class IngestStatus(str, Enum):
@@ -102,15 +101,23 @@ class InflightTracker(Protocol):
 
 
 # ── the marks ─────────────────────────────────────────────────────────────────────
-def _word(value: Any, digest: Digest, verbatim: bool) -> str:
-    """An id as it goes in a mark: as it is when it is shaped like one, ``sha:<digest>`` otherwise."""
-    text = str(value)
-    if verbatim is True or _ID_SHAPE.fullmatch(text):
-        return text
+def _sha(text: str, digest: Digest) -> str:
     try:
         return f"sha:{digest(text)}"
     except Exception:  # noqa: BLE001 — a log field is never the reason a delivery dies
         return "sha:"
+
+
+def _name(channel: Any, digest: Digest, verbatim: bool) -> str:
+    """A channel's name in a mark: as it is when it is shaped like one, ``sha:<digest>`` otherwise."""
+    text = str(channel)
+    return text if verbatim is True or _NAME_SHAPE.fullmatch(text) else _sha(text, digest)
+
+
+def _message(message_id: Any, digest: Digest, verbatim: bool) -> str:
+    """A message id in a mark: always ``sha:<digest>``, or nothing for a message that has none."""
+    text = "" if message_id is None else str(message_id)
+    return text if verbatim is True or not text else _sha(text, digest)
 
 
 def _in_clear(recipient: Any, in_clear: "Optional[Callable[[str], bool]]") -> bool:
@@ -131,11 +138,12 @@ def delivery_mark(channel: str, sender: str, message_id: str, *, digest: Digest,
     them. ``accepted`` is written before the 202, ``started`` when the task begins and ``finished`` when it
     returns, so a ``started`` with no ``finished`` may simply be running still.
 
-    ``digest`` writes the contact (:func:`~cogno_gateway.ingress.ids.sender_sha`). ``verbatim=True`` writes the
-    channel and the message id as they came, whatever they hold."""
-    return (f"channel={_word(channel, digest, verbatim)} "
+    ``digest`` writes the contact (:func:`~cogno_gateway.ingress.ids.sender_sha`) and the message id, so one
+    that gives a short text keeps the line short. ``verbatim=True`` writes the channel and the message id as
+    they came, whatever they hold, the contact's number and a line break included."""
+    return (f"channel={_name(channel, digest, verbatim)} "
             f"sender_sha={sender_sha(channel, sender, digest=digest)} "
-            f"message_id={_word(message_id, digest, verbatim)}")
+            f"message_id={_message(message_id, digest, verbatim)}")
 
 
 def outbound_mark(channel: str, recipient: str, origin_message_id: str, *, digest: Digest,
@@ -145,8 +153,8 @@ def outbound_mark(channel: str, recipient: str, origin_message_id: str, *, diges
 
     ``in_clear(recipient)`` may name the ids that are nobody (a monitor's probe): only for a literal ``True``
     is the recipient written as ``to=<id>``. Everybody else is ``to_sha=<digest>``."""
-    ends = f"message_id={_word(origin_message_id, digest, verbatim)}"
-    name = _word(channel, digest, verbatim)
+    ends = f"message_id={_message(origin_message_id, digest, verbatim)}"
+    name = _name(channel, digest, verbatim)
     if _in_clear(recipient, in_clear):
         return f"channel={name} to={recipient} {ends}"
     return f"channel={name} to_sha={sender_sha(channel, recipient, digest=digest)} {ends}"
