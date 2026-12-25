@@ -171,7 +171,10 @@ class ImportReport:
     """What :func:`import_members` found and did. Counts, and no id: ``found`` participants besides the bot;
     ``existing``, the contacts among them; ``linked``, how many of those were linked now; ``registered``, the
     contacts created now; ``not_registered``, the strangers nothing was created for, whose numbers are in
-    ``masked`` (:func:`mask_member`) for the operator to read. The counts may be logged, ``masked`` may not."""
+    ``masked`` (:func:`mask_member`) for the operator to read. The counts may be logged, ``masked`` may not.
+
+    ``bot_seen`` says whether the bot was recognised among the participants. When it is ``False`` on an ``ok``
+    read, one of the strangers may be the bot itself, and nobody is created unless the caller said so."""
 
     outcome: str
     found: int = 0
@@ -181,6 +184,7 @@ class ImportReport:
     masked: "tuple[str, ...]" = field(default=(), repr=False)
     registered: int = 0
     applied: bool = False
+    bot_seen: bool = False
 
 
 async def _read_participants(
@@ -272,6 +276,7 @@ async def import_members(
                 or person_key(strip_device_suffix(phone)) in own_numbers)
 
     people = [(mid, phone) for mid, phone in members if not _is_bot(mid, phone)]
+    bot_seen = len(people) < len(members)
 
     contacts: "dict[str, Any]" = {}
     strangers: "list[tuple[str, str]]" = []
@@ -299,7 +304,7 @@ async def import_members(
     ceiling = _ceiling(register_limit, unlimited_registrations)
     may_create = (apply is True and register is True and guests is not None and _named(group.persona_id)
                   and hasattr(directory, "upsert") and bool(strangers)
-                  and (len(people) < len(members) or register_without_seeing_the_bot is True))
+                  and (bot_seen or register_without_seeing_the_bot is True))
 
     def _spelled(*ids: str) -> "set[str]":
         """Each id as it is written and by its key, which another spelling of it shares."""
@@ -333,7 +338,7 @@ async def import_members(
 
     report = ImportReport(outcome="ok", found=len(people), existing=len(contacts), linked=linked,
                           not_registered=len(left_out), masked=tuple(left_out), registered=registered,
-                          applied=apply is True)
+                          applied=apply is True, bot_seen=bot_seen)
     logger.info("event=group_members_imported outcome=%s found=%d existing=%d linked=%d not_registered=%d "
                 "registered=%d applied=%s", report.outcome, report.found, report.existing, report.linked,
                 report.not_registered, report.registered, report.applied)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import logging
 import re
 import unicodedata
@@ -192,7 +193,7 @@ async def test_a_preview_counts_and_writes_nothing():
     directory, room = Directory(_known()), Room(BOT, KNOWN, STRANGER, HIDDEN)
     report = await _import(room, directory)
     assert report == ImportReport("ok", found=3, existing=1, not_registered=2,
-                                  masked=("•" * 8 + "0002", "•" * 2))
+                                  masked=("•" * 8 + "0002", "•" * 2), bot_seen=True)
     assert directory.wrote == [] and room.asked == [ROOM]
     # nor does asking to create without asking to apply
     assert await _import(room, directory, **{**CREATE, "apply": False}) == report and directory.wrote == []
@@ -305,6 +306,39 @@ async def test_the_bot_is_never_counted_and_when_it_was_not_seen_nobody_is_creat
     # an owner that says nothing is no number, and no key is nobody's
     blank = await _import(Room(("", ""), STRANGER, owners=("", " ")), Directory(), group=group)
     assert blank.found == 2
+
+
+@pytest.mark.parametrize("words", [{}, {"apply": True}, CREATE], ids=["preview", "apply", "create"])
+async def test_the_report_says_whether_the_bot_was_recognised(words):
+    group = dataclasses.replace(GROUP, bot_lid="")
+    by_number = await _import(Room(BOT, KNOWN, STRANGER), Directory(_known()), group=group, **words)
+    by_its_id = await _import(Room(BOT, KNOWN, STRANGER, owners=()), Directory(_known()), **words)
+    assert by_number.bot_seen is True and by_its_id.bot_seen is True
+    for room in (Room(BOT, KNOWN, STRANGER, owners=()), Room(KNOWN, STRANGER)):
+        for loose in (False, True):
+            report = await _import(room, Directory(_known()), group=group,
+                                   register_without_seeing_the_bot=loose, **words)
+            assert (report.outcome, report.bot_seen) == ("ok", False)       # the option does not see it either
+    unread = await _import(Room(), Directory(), **words)
+    assert (unread.outcome, unread.bot_seen) == ("empty", False)
+
+
+async def test_the_two_options_that_loosen_the_import_are_off_unless_each_is_said():
+    options = ("register_without_seeing_the_bot", "register_over_a_contact")
+    defaults = inspect.signature(import_members).parameters
+    assert [defaults[name].default for name in options] == [False, False]
+    unseen = dataclasses.replace(GROUP, bot_lid="")
+
+    async def _made(**said):
+        keeper = Person("Keeper", role="owner", user_id=num(3) + HOST, extra={"provider": "web"})
+        directory = Directory(keeper)
+        report = await _import(Room(STRANGER, SECOND_STRANGER, owners=()), directory, group=unseen, **CREATE,
+                               **said)
+        return report.registered, directory.people[num(3) + HOST] is keeper
+    assert await _made() == (0, True)
+    assert await _made(register_over_a_contact=True) == (0, True)
+    assert await _made(register_without_seeing_the_bot=True) == (1, True)
+    assert await _made(register_without_seeing_the_bot=True, register_over_a_contact=True) == (2, False)
 
 
 async def test_creating_never_replaces_a_contact_of_another_channel():
@@ -470,7 +504,7 @@ async def test_a_room_that_does_not_answer_writes_nothing():
     class _Info:
         async def group_info(self, room):
             return (num(500) + HOST,), (BOT, KNOWN), "Kite Club"
-    assert dataclasses.astuple(ImportReport("empty")) == ("empty", 0, 0, 0, 0, (), 0, False)
+    assert dataclasses.astuple(ImportReport("empty")) == ("empty", 0, 0, 0, 0, (), 0, False, False)
     failed = Room()
     failed.answer = RuntimeError("apikey=secret")
     shapeless = Room()
