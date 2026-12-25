@@ -239,6 +239,19 @@ apart, so the caller decides. `build_telegram_registrar()` returns a real regist
 `COGNO_PUBLIC_URL` (or `COGNO_BASE_URL`) is set and `NullTelegramRegistrar` otherwise — which
 reports *why* on every call instead of being a `None` the call site must remember to branch on.
 
+When the public address changes, every bot keeps delivering to the old one, with no error anywhere.
+`cogno_gateway.telegram_webhook_sweep` is the periodic pass that puts them right: it reads each bot's
+webhook, writes only the ones that point elsewhere, and touches nothing while your own address does not
+answer. What runs it, and how often, is yours; run it in one place.
+
+```python
+from cogno_gateway.telegram_webhook_sweep import http_info_reader, sweep_pass
+
+report = await sweep_pass(channels, read_info=http_info_reader(),       # channels.list_all_enabled()
+                          resolve=lambda: urls.resolved_url(8080, ("COGNO_PUBLIC_URL",)),
+                          fingerprint=digest)                           # how a log line names a tenant
+```
+
 ## The address providers deliver to
 
 A webhook is a promise that an address answers, and when it stops nothing reports it.

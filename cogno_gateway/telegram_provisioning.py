@@ -72,6 +72,13 @@ _ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "message_reac
                     "my_chat_member", "chat_member", "poll_answer"]
 
 
+def telegram_webhook_url(webhook_base: str, webhook_key: str) -> str:
+    """Where Telegram delivers the updates of the channel ``webhook_key``. One definition for the
+    registrar that writes it and the sweep that compares it (:mod:`cogno_gateway.telegram_webhook_sweep`):
+    two spellings would make every pass find every bot stale."""
+    return f"{webhook_base.rstrip('/')}/webhook/{webhook_key}"
+
+
 def reads_all_of(data: Any) -> "Optional[bool]":
     """``result.can_read_all_group_messages`` of a ``getMe`` answer, only when it is a JSON
     boolean of an ``ok`` answer; ``None`` for anything else (an error, the field absent, a
@@ -108,7 +115,7 @@ class TelegramWebhookRegistrar:
             return False, "bot token missing from the channel credentials"
         if not webhook_key:
             return False, "channel has no webhook_key"
-        payload: dict = {"url": f"{self._webhook_base}/webhook/{webhook_key}",
+        payload: dict = {"url": telegram_webhook_url(self._webhook_base, webhook_key),
                          "allowed_updates": _ALLOWED_UPDATES}
         if secret:
             payload["secret_token"] = secret

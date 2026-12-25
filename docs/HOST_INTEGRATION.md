@@ -24,6 +24,8 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | The photo a member dropped in a room just before calling the bot (`media_carry`) | **gateway** keeps it for a moment, in memory; the **host** says which message called |
 | Which address of this deployment is live now, and whether it answers (`public_url`) | **gateway** |
 | The ports, the variables and the tunnel names that address is found by; the alarm when it is down | **host** |
+| One pass that points every Telegram bot back at the live address (`telegram_webhook_sweep`) | **gateway** |
+| Where the channels are kept, and the schedule of that pass | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -583,3 +585,18 @@ there is none and nothing is asked, which is also what a test run wants.
 
 `probe_url` answers `None` when there is nothing to ask. Do not count it as a failure, and count more
 than one `False` in a row before you raise an alarm: a restart is a few seconds of `502`.
+
+### Pointing the Telegram bots back at it
+
+`telegram_webhook_sweep.sweep_pass` is one pass over your enabled channels. Schedule it (15 minutes is
+the default of `sweep_interval_s()`; `COGNO_TELEGRAM_WEBHOOK_SWEEP_SECONDS=0` turns it off), and give it:
+
+- `channels`, an object with `list_all_enabled()`: rows with `provider`, `tenant_id`, `webhook_key` and
+  `credentials` (`token`, `secret`), already decrypted;
+- `resolve`, asked on EVERY pass, in a thread: `lambda: urls.resolved_url(port, url_envs)`. An address
+  read once at boot is the dead one after it changes;
+- `fingerprint`, the digest a log line names a tenant by. Without it the line says `tenant_sha=-`; the
+  id itself is never written.
+
+It is a WRITER on a third party. Two processes that resolve different addresses (a staging copy, an old
+unit still running) take every bot from each other on every pass, so run it in exactly one.

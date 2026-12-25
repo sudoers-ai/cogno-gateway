@@ -30,6 +30,12 @@
   network. `probe_url` asks an address for its `/health` and has three answers: `None` is "there was
   nothing to ask". `python -m cogno_gateway.public_url --pick PORT` gives a script the same rule. New
   log event: `public_url_unreachable`.
+- **`cogno_gateway.telegram_webhook_sweep`: point every Telegram bot back at the live address.**
+  `sweep_pass` reads each bot's webhook and registers again only the ones that point elsewhere, through
+  the same registrar that connected them. Nothing is read or written while the deployment's own address
+  does not answer, and one bot that fails never stops the others. New log events:
+  `telegram_webhook_heal` and `telegram_webhook_sweep_swept`, with no token in either.
+  `telegram_provisioning.telegram_webhook_url` is the one spelling of a bot's delivery address.
 - **An animation that plays by itself**, from bytes or from an address: `AnimationRef`, a `MediaRef`
   with the file in `data` or its address in `url`, placed in `OutboundMessage.media`. The type is
   the mark: a GIF in a plain `MediaRef` is still a document, and `MediaRef` itself is unchanged.
