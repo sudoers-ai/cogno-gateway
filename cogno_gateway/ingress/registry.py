@@ -90,6 +90,10 @@ class ChannelRegistry:
         """Open the door ``key`` for this tenant's channel. The same tenant and provider may register it
         again, and the new channel replaces the old.
 
+        A provider is its name in lower case, so ``whatsapp_evo`` and ``WhatsApp_Evo`` are one channel. Two
+        stored rows that differ only by that and hold the same key are not a collision: the last one registered
+        answers, and no line says so.
+
         Raises ``ValueError`` for a blank key or tenant, and :class:`WebhookKeyCollision` for a key another
         channel claims too. The claim is kept, so from then on the key opens for nobody."""
         alone = self.claim(key, tenant_id, provider)

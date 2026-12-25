@@ -20,7 +20,10 @@ __all__ = ["ChannelConfigStore", "InMemoryChannelConfigStore", "StoredChannelCon
 @dataclass(frozen=True)
 class StoredChannelConfig:
     """One channel of one tenant. ``credentials`` is the JSON text of what the adapter needs, which a host
-    encrypts at rest; it and ``webhook_key`` stay out of the ``repr``."""
+    encrypts at rest; it and ``webhook_key`` stay out of the ``repr``.
+
+    Write ``provider`` in lower case. It is kept as it is given, and a store tells two spellings apart where
+    :class:`~cogno_gateway.ingress.registry.ChannelRegistry` does not."""
 
     tenant_id: str
     provider: str

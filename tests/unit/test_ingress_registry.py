@@ -140,6 +140,15 @@ def test_the_same_channel_replaces_itself():
     assert registry.keys() == ["door-fern__web"]
 
 
+def test_two_spellings_of_a_provider_are_one_channel_and_the_last_one_answers(caplog):
+    registry, last = ChannelRegistry(), Adapter(name="whatsapp")
+    with caplog.at_level(logging.WARNING):
+        registry.register("door", "fern", Adapter(name="whatsapp"), "whatsapp_evo")
+        entry = registry.register("door", "fern", last, "WhatsApp_Evo")
+    assert registry.get("door") is entry and entry.channel is last and entry.provider == "whatsapp_evo"
+    assert registry.all_for_tenant("fern") == [entry] and caplog.records == []
+
+
 def test_a_closed_door_stays_closed():
     registry = opened(fern__web="web", fern__telegram="telegram")
     assert registry.unregister("door-fern__web") is True
