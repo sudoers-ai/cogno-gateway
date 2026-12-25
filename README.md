@@ -134,6 +134,9 @@ more than one process brings its own adapter over one. Import them by module.
 
 - **`cogno_gateway.turn_reactions`**: `TurnReactionStore`, one standing 👍/👎 per (turn, member). In a
   room every member has a vote, and the same member changing their mind replaces it.
+- **`cogno_gateway.polls`**: `PollStore`, the poll that was sent, found by the id the provider gave it,
+  and one standing vote per member. `tally` counts them: a vote that was **not read** is reported in
+  `unread` and never as a `0` for an option, and a vote taken back in `retracted`.
 
 ## Reaching the provider: two budgets, and a family that answers
 
