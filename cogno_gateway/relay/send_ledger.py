@@ -21,10 +21,10 @@ and the caller has to say what a doubt means: neither reading is safe for everyb
 
 **What is atomic.** The end of a send records its ids and takes it out of the count in one script, and
 whose message it was is read in one script too: with two sends to one conversation, the one that ends never
-clears the mark of the other, and an echo never falls between the two halves of an ending. Holding a message reads the pause and stores the line in one script, so there is no
-moment between the two. Taking the held lines back is one script too, so two sweepers never answer the same
-message twice. A recorded reply moves the pause and the line together, and a message the provider delivers
-again is stored once.
+clears the mark of the other, and an echo never falls between the two halves of an ending. Holding a message
+reads the pause and stores the line in one script, so there is no moment between the two. Taking the held
+lines back is one script too, so two sweepers never answer the same message twice. A recorded reply moves the
+pause and the line together, and a message the provider delivers again is stored once.
 
 **What rests in Redis.** The words of a team member and of a contact, for the times of
 :class:`LedgerSettings` and no longer, each line and each list cut to its limits. A log line has the
@@ -164,7 +164,8 @@ class LedgerSettings:
     """How long each thing lives, in seconds, and how much of it is kept. Every one is the host's to say.
 
     ``sent_id_s`` how long the id of a sent message is remembered, long enough to catch its echo.
-    ``sending_s`` how long a send with no id (in flight, failed) keeps the conversation uncertain.
+    ``sending_s`` how long a send with no id (in flight, failed) keeps the conversation uncertain. It has to
+    be longer than the longest send: a mark that ends before it does leaves the echo to look like the team's.
     ``pause_s`` how long the agent waits after each message of the team.
     ``lines_s`` how long the team's lines are kept, line by line. ``lines_max``/``line_chars`` how many and
     how long. ``held_s`` how long a contact's message waits for the pause to end; past it the message is

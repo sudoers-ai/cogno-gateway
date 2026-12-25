@@ -21,7 +21,9 @@ that a conversation begins. What they wrote BEFORE it (a recording whose text wa
 ended the last conversation, the ending word typed twice) was for somebody else, and is never carried into
 the conversation that is open now. So :meth:`HumanRelay.relay` has to be told when a message ARRIVED, stamped
 by the host when it received it and not when its text was ready, and it is compared with
-:attr:`Handoff.announced_at`. What a contact writes is always their own, and goes to whoever attends them.
+:attr:`Handoff.announced_at`. One moment is out of reach: a message typed before the notice was read that
+ARRIVES after the channel took it. What a contact writes is always their own, and goes to whoever attends
+them.
 
 **Two clocks.** A contact in line for too long goes back to the agent; so does one whose conversation nobody
 touched for a while, after the attendant was reminded once (:meth:`HumanRelay.expire`,
@@ -366,13 +368,15 @@ class HandoffStore(Protocol):
     """The handoffs of every company and the messages they carried. Every method that names a row names its
     company, and answers nothing about another's.
 
-    **Three of them are one step each**, and a database adapter has to make them so (a transaction that
-    locks the attendant, a unique index), because two processes may ask at once:
+    **These are one step each**, and a database adapter has to make them so (a transaction that locks the
+    attendant, a unique index), because two processes may ask at once:
 
     * :meth:`open` looks for an open row (active or in line) of the client, for one that has either of the
       two on the other side, looks whether the attendant is free, and writes;
     * :meth:`promote` and :meth:`finish` change a row only from the state it is expected in, and answer
       one caller; the first hands over, in that same step, what the contact wrote while they waited;
+    * :meth:`touch` marks an activity only in a row that is active, and :meth:`finish` with ``quiet_since``
+      ends one only if nobody did: whichever comes first, the other changes nothing;
     * :meth:`record_message` keeps a line for a contact who waits only while they do (``was``);
     * :meth:`mark_reminded` and :meth:`mark_announced` answer ``True`` once in the life of a row."""
 
@@ -621,9 +625,10 @@ class RelayOutcome:
     """``handled``: the message belonged to a handoff, so the host runs no turn. It is what ``bool()``
     reads. ``kind`` is ``none``, ``client``, ``agent``, ``queued``, ``finished``, ``history``, ``mistyped``,
     ``repeat``, ``already_closed`` or ``late``: the attendant wrote it before the conversation that is open
-    now, or the one they wrote it in ended first, so it was carried nowhere. ``delivery`` is what became of the message it was carried in, ``None``
-    when there was none to carry: a host that reads ``NOT_SENT`` there, as every ``late`` one says, tells
-    whoever wrote it."""
+    now, or the one they wrote it in ended first, so it was carried nowhere.
+
+    ``delivery`` is what became of the message it was carried in, ``None`` when there was none to carry: a
+    host that reads ``NOT_SENT`` there, as every ``late`` one says, tells whoever wrote it."""
 
     handled: bool
     kind: str = "none"
@@ -718,12 +723,13 @@ class HumanRelay:
         ``client_role`` has to be said. ``recent`` (:func:`render_recent`) goes to the attendant as its own
         message, and is a courtesy: that it did not go changes nothing.
 
-        The contact is told that a person will answer only when the notice to that person MAY have arrived. If
-        it certainly did not, the row is closed at once, the contact is told nothing and the refusal is
+        The contact is told that a person was let know only when the notice to that person MAY have arrived.
+        If it certainly did not, the row is closed at once, the contact is told nothing and the refusal is
         ``agent_unreachable``: the agent goes on, and the host chooses the words."""
         if not self.roles.may_hand_off(client_role):
             logger.info("event=relay_role_refused token=%s reason=%s tenant_sha=%s",
-                        self.roles.refusal_token(client_role), word_in(reason, self._reasons), self._sha(tenant_id))
+                        self.roles.refusal_token(client_role), word_in(reason, self._reasons),
+                        self._sha(tenant_id))
             return StartOutcome(refused="role")
         if enabled is not True:
             return StartOutcome(refused="disabled")
@@ -952,9 +958,8 @@ class HumanRelay:
 
         Whoever ends it announces it, once: ``on_finish`` (the host keeps what was said), the attendant, the
         contact, and then the next in line is called, unless ``promote=False``, which leaves them to the next
-        pass of :meth:`expire`. ``paused`` says that nobody
-        answers after the attendant, and the contact is then promised nothing; that it could not be asked
-        reads the same."""
+        pass of :meth:`expire`. ``paused`` says that nobody answers after the attendant, and the contact is
+        then promised nothing; that it could not be asked reads the same."""
         if not await self.store.finish(row.tenant_id, row.id):
             return FinishOutcome(False)
         if on_finish is not None:
@@ -973,7 +978,7 @@ class HumanRelay:
                            assistant_name: "Optional[Callable[[], Awaitable[str]]]" = None,
                            paused: "Optional[Callable[[], Awaitable[bool]]]" = None) -> Optional[Handoff]:
         """Open the oldest conversation in the attendant's line, if there is one: they get the notice and
-        what the contact wrote while waiting, and the contact is told a person is there. What the contact
+        what the contact wrote while waiting, and the contact is told it is their turn. What the contact
         writes from the moment they are called is carried on its own, and may be read before those lines.
 
         When the notice certainly did not reach the attendant, the conversation is closed and the contact is
