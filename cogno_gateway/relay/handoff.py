@@ -30,8 +30,9 @@ touched for a while, after the attendant was reminded once (:meth:`HumanRelay.ex
 **An ending has one edge.** A message is sent only while its conversation is open, and marking the activity
 is the step that says so (:meth:`HandoffStore.touch`), just before the send. A sweep that found the
 conversation silent ends it only if nobody wrote since (:meth:`HandoffStore.finish`, ``quiet_since``). What
-is left is one window: a message whose send had ALREADY begun when the conversation ended may arrive after
-the goodbye. It goes to the person it was written to, and to nobody else.
+is left is one window: a message ALREADY marked when the conversation ended, whose send was beginning or on
+its way, may arrive after the goodbye. It lasts one send, and goes to the person it was written to and to
+nobody else.
 
 **Nothing is said twice, and nothing that failed is said to have gone.** The announcement of an ending
 belongs to whoever ended it (:meth:`HandoffStore.finish` answers ``True`` once), a reminder is marked before
