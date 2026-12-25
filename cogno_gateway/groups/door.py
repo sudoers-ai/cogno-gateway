@@ -73,7 +73,10 @@ def _mentions(group: Any, msg: Any) -> bool:
 
 def triggered(group: Group, msg: Any) -> bool:
     """Does this message call the bot, under the room's trigger? A trigger this library does not serve is
-    never pulled."""
+    never pulled, and a message another BOT wrote calls nobody (``author_is_bot``, unless it is absent or the
+    literal ``False``): two bots that answer each other never stop."""
+    if getattr(msg, "author_is_bot", False) is not False:
+        return False
     if group.trigger == "mention":
         return _mentions(group, msg)
     if group.trigger == "mention_or_reply":

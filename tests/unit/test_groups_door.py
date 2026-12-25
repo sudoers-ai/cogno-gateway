@@ -18,6 +18,7 @@ from cogno_gateway.groups.door import (GroupDoor, GroupTurn, author_marks_allow,
                                        room_lock_key, room_spend_allows, spend_share, triggered)
 from cogno_gateway.groups.registry import (Group, InMemoryGroupStore, invalidate_doors,
                                            record_room_from_message)
+from cogno_gateway.types import InboundMessage
 
 T, OTHER, ROOM = "tenant-a", "tenant-b", "room-5"
 OPEN = Group(T, ROOM, enabled=True, daily_budget_set=True, daily_budget_brl=8.0, persona_id="GUIDE")
@@ -81,6 +82,19 @@ def test_what_only_looks_like_a_call_is_not_one():
     assert triggered(either, _msg(mentioned_ids=None)) is False
     for lid in ("", " ", None):                                              # no id kept: a mention is deaf
         assert triggered(dataclasses.replace(OPEN, bot_lid=lid), _msg(mentioned_ids=("", " ", None))) is False
+
+
+def test_a_message_another_bot_wrote_calls_nobody():
+    for trigger in ("mention", "mention_or_reply"):
+        group = dataclasses.replace(OPEN, trigger=trigger, bot_lid="9@lid")
+        for call in ({"mentions_bot": True}, {"mentioned_ids": ("9@lid",)},
+                     {"mentions_bot": True, "reply_to_bot": True}):
+            assert triggered(group, _msg(author_is_bot=False, **call)) is True
+            for value in (True, None, 1, 0, "false"):                   # and who cannot be told is one
+                assert triggered(group, _msg(author_is_bot=value, **call)) is False, value
+    reply = {"channel": "telegram", "sender": ROOM, "conversation_id": ROOM, "text": "hello", "reply_to_bot": True}
+    assert triggered(OPEN, InboundMessage(author="7", **reply)) is True
+    assert triggered(OPEN, InboundMessage(author="8", author_is_bot=True, **reply)) is False
 
 
 def test_when_a_reply_could_be_the_only_call():
