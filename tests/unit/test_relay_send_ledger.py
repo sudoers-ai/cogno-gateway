@@ -101,6 +101,14 @@ async def test_a_send_with_no_id_leaves_a_doubt_that_ends(redis, ledger, answer)
     assert await ledger.classify(*WHERE, "a") == OWN_FROM_TEAM
 
 
+async def test_what_the_channel_raises_comes_out_by_its_class(ledger):
+    channel = SendLedgerChannel(FakeChannel("whatsapp", KeyError("the secret words")), ledger=ledger,
+                                tenant_id="acme")
+    with pytest.raises(KeyError) as raised:
+        await channel.send("person-9", text())
+    assert "secret" not in str(raised.value) and raised.value.__context__ is None
+
+
 @pytest.mark.parametrize("raises", [False, True], ids=["refused", "raised"])
 async def test_the_doubt_counts_from_the_failure_and_not_from_the_start(redis, ledger, raises):
     class Slow(FakeChannel):

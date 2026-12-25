@@ -526,7 +526,7 @@ async def test_nobody_is_told_a_person_is_there_when_none_could_be_reached():
 
 
 # ── the errors a host may want back ──────────────────────────────────────────────────────────────
-async def test_the_option_lets_an_error_out_as_it_came():
+async def test_the_option_lets_an_error_out_by_its_class():
     rig = Rig(options=RelayOptions(raise_errors=True))
     row = (await rig.start()).handoff
     rig.answers["Sable"] = LOST
@@ -543,6 +543,20 @@ async def test_the_option_lets_an_error_out_as_it_came():
         await rig.relay_of.finish(other, send=rig.send, paused=answering(KeyError("k")))
     rig.answers["Umber"] = {"recent_header": LOST}
     assert await rig.start("three", agent="Umber", recent="r")              # a courtesy never raises
+    for call in (lambda r: r.write("cli", "x"), lambda r: r.remind(now=10 ** 6)):
+        fresh = Rig(options=RelayOptions(raise_errors=True))
+        await fresh.start()
+        fresh.answers["Sable"] = LOST
+        with pytest.raises(httpx.ReadTimeout) as raised:                    # by its class, with no word of it
+            await call(fresh)
+        assert SECRET not in str(raised.value) and raised.value.__context__ is None
+    for hook in (dict(history=answering(RuntimeError(SECRET)), text="/history"),
+                 dict(paused=answering(RuntimeError(SECRET)), text="finish")):
+        fresh = Rig(options=RelayOptions(raise_errors=True))
+        await fresh.start()
+        with pytest.raises(RuntimeError) as raised:
+            await fresh.write("Sable", hook.pop("text"), **hook)
+        assert SECRET not in str(raised.value) and raised.value.__context__ is None
     literal = Rig(options=RelayOptions(raise_errors=1))
     await literal.start()
     literal.answers["Sable"] = LOST

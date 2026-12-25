@@ -33,8 +33,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Protocol, Sequence
 
+from cogno_gateway.failure import failure_status, without_text
 from cogno_gateway.relay._log import Digest, digest_of, word_of
-from cogno_gateway.relay.delivery import DeliveryState, SendOutcome, state_of
+from cogno_gateway.relay.delivery import DeliveryState, SendOutcome, state_of, state_of_failure
 from cogno_gateway.types import Mention, OutboundMessage, Poll
 
 __all__ = [
@@ -218,11 +219,15 @@ class Notifier:
             return self._refused(tenant_id, "", _refusal("no_recipient"))
         if self._directory is None or self._address_of is None:
             return self._refused(tenant_id, user_id, _refusal("no_identity"))
+        error = ""
+        address: Any = None
         try:
             person = await self._directory.get(tenant_id, user_id)
             address = self._address_of(person) if person is not None else None
         except Exception as exc:  # noqa: BLE001 — a directory that is down never breaks a turn
-            return self._refused(tenant_id, user_id, _refusal("directory_failed"), exc)
+            error = type(exc).__name__
+        if error:
+            return self._refused(tenant_id, user_id, _refusal("directory_failed"), error)
         if address is None:
             return self._refused(tenant_id, user_id, _refusal("no_identity"))
         if not isinstance(address, Address) or not str(address.recipient or "").strip():
@@ -315,28 +320,31 @@ class Notifier:
             return self._refused(tenant_id, to, _refusal(reason))
         name = str(getattr(reg.channel, "name", "") or address.provider or "")
         sent_text, placed = text or "", []  # type: ignore[var-annotated]
-        if mentions:
+        error = "none"
+        if mentions and self._prepare is None:
+            return self._refused(tenant_id, to, _refusal("prepare_failed"))
+        if mentions and self._prepare is not None:
             try:
-                if self._prepare is None:
-                    raise LookupError("no prepare")
                 sent_text, placed = self._prepare(reg.channel, sent_text, list(mentions), mark_from)
             except Exception as exc:  # noqa: BLE001 — a notice that cannot be marked is not sent
-                return self._refused(tenant_id, to, _refusal("prepare_failed"), exc)
+                error = type(exc).__name__
+            if error != "none":
+                return self._refused(tenant_id, to, _refusal("prepare_failed"), error)
 
         # ``pace=False``: nothing here is a reply somebody is waiting for in parts.
         message = (OutboundMessage(poll=poll, pace=False) if poll else
                    OutboundMessage(audio=audio, audio_format=audio_format, pace=False) if audio else
                    OutboundMessage(text=sent_text, mentions=list(placed), media=list(media), pace=False))
-        failure: Optional[Exception] = None
         answer: Any
         try:
             answer = await reg.channel.send(to, message)
-        except Exception as exc:  # noqa: BLE001 — what became of the message is read off the exception
-            answer = failure = exc
-        state = state_of(answer)
+            state = state_of(answer)
+        except Exception as exc:  # noqa: BLE001 — what became of the message is read off its class
+            state, error = state_of_failure(type(exc), failure_status(exc)), type(exc).__name__
+            answer = without_text(exc)
         if state is not DeliveryState.SENT:
             reason = "refused" if state is DeliveryState.NOT_SENT else "in_doubt"
-            outcome = self._refused(tenant_id, to, SendOutcome(state, reason, True, answer), failure)
+            outcome = self._refused(tenant_id, to, SendOutcome(state, reason, True, answer), error)
         else:
             outcome = SendOutcome(state, "", True, answer)
             if room and self._on_sent is not None:
@@ -428,10 +436,9 @@ class Notifier:
             return None, "no_push"
         return reg, ""
 
-    def _refused(self, tenant_id: str, to: Any, outcome: SendOutcome,
-                 exc: Optional[BaseException] = None) -> SendOutcome:
-        """One line for a message that did not go out, or may not have."""
+    def _refused(self, tenant_id: str, to: Any, outcome: SendOutcome, error: str = "none") -> SendOutcome:
+        """One line for a message that did not go out, or may not have. ``error`` is a class's name."""
         logger.warning("event=notice_not_sent tenant_sha=%s to_sha=%s state=%s reason=%s error=%s",
                        digest_of(self._digest, tenant_id), digest_of(self._digest, to),
-                       outcome.state.value, outcome.reason, type(exc).__name__ if exc else "none")
+                       outcome.state.value, outcome.reason, error)
         return outcome

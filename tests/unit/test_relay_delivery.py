@@ -3,8 +3,10 @@
 import httpx
 import pytest
 
+from cogno_gateway.credential import CredentialError
 from cogno_gateway.net import FAMILIES_EXHAUSTED
-from cogno_gateway.relay.delivery import DeliveryState, SendOutcome, may_have_arrived, state_of
+from cogno_gateway.relay.delivery import (DeliveryState, SendOutcome, may_have_arrived, state_of,
+                                          state_of_failure)
 from cogno_gateway.types import ANIMATION_UNSUPPORTED, SendResult
 
 S = DeliveryState
@@ -109,7 +111,29 @@ def test_the_state_of_what_a_sender_answers():
 def test_an_exception_is_never_a_delivery_whatever_it_carries():
     class Odd(RuntimeError):
         ok = True
-    assert state_of(Odd("400")) is S.NOT_SENT and state_of(Odd("")) is S.UNKNOWN
+    assert state_of(Odd("400")) is S.UNKNOWN and state_of(Odd("")) is S.UNKNOWN
+
+
+def answered(status):
+    request = httpx.Request("POST", "https://example.com/key-7")
+    return httpx.HTTPStatusError("what it says is not read", request=request,
+                                 response=httpx.Response(status, request=request))
+
+
+def test_an_exception_is_read_by_its_class_and_its_status_and_never_by_its_text():
+    assert [state_of(answered(code)) for code in (400, 403, 429, 499, 502, 503)] == [S.NOT_SENT] * 6
+    assert [state_of(answered(code)) for code in (500, 504, 301, 599)] == [S.UNKNOWN] * 4
+    for text in ("403 Forbidden", "ConnectError", "connection refused", FAMILIES_EXHAUSTED):
+        assert state_of(RuntimeError(text)) is S.UNKNOWN                 # words anybody may write
+    for text in ("ReadTimeout", "500", "timed out"):
+        assert state_of(httpx.ConnectError(text)) is S.NOT_SENT
+    assert state_of(ConnectionRefusedError()) is S.NOT_SENT and state_of(CredentialError()) is S.NOT_SENT
+    assert state_of(refused("credential_invalid")) is S.NOT_SENT         # refused before there was a request
+
+    class Mine(httpx.ConnectTimeout):
+        pass
+    assert state_of(Mine("x")) is S.NOT_SENT
+    assert state_of_failure(RuntimeError) is S.UNKNOWN and state_of_failure(RuntimeError, "404") is S.NOT_SENT
 
 
 def test_an_answer_that_says_ok_may_have_arrived():

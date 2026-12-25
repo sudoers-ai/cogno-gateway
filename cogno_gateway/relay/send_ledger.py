@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Any, Awaitable, Callable, Optional
 
+from cogno_gateway.failure import without_text
 from cogno_gateway.relay._log import Digest, digest_of
 
 __all__ = [
@@ -304,7 +305,7 @@ class SendLedger:
             sending = (int(await self._redis.get(keys[1]) or 0) > 0
                        or bool(await self._redis.exists(keys[2])))
         except Exception as exc:  # noqa: BLE001 — a store that is down pauses nobody
-            self._failed("classify", tenant_id, exc)
+            self._failed("classify", tenant_id, type(exc).__name__)
             return OWN_UNCERTAIN
         return classify_own(id_recorded=recorded, sending_active=sending)
 
@@ -364,7 +365,7 @@ class SendLedger:
                 str(self.settings.lines_s))
             return RecordState.NEW if int(added or 0) else RecordState.REPEAT
         except Exception as exc:  # noqa: BLE001 — a store that is down is said, never raised
-            self._failed("record_team", tenant_id, exc)
+            self._failed("record_team", tenant_id, type(exc).__name__)
             return RecordState.UNKNOWN
 
     async def team_lines(self, tenant_id: str, channel: str, conv: str) -> "Optional[list[str]]":
@@ -377,7 +378,7 @@ class SendLedger:
             raw = await self._redis.zrangebyscore(key, now - self.settings.lines_s, "+inf")
             return [s.split("\t", 1)[1] if "\t" in s else s for s in _texts(raw)]
         except Exception as exc:  # noqa: BLE001 — see above
-            self._failed("read_lines", tenant_id, exc)
+            self._failed("read_lines", tenant_id, type(exc).__name__)
             return None
 
     async def pause_state(self, tenant_id: str, channel: str, conv: str) -> PauseState:
@@ -386,7 +387,7 @@ class SendLedger:
         try:
             return PauseState.PAUSED if await self._redis.exists(key) else PauseState.CLEAR
         except Exception as exc:  # noqa: BLE001 — see above
-            self._failed("pause_state", tenant_id, exc)
+            self._failed("pause_state", tenant_id, type(exc).__name__)
             return PauseState.UNKNOWN
 
     # ── the contact's message, held and taken back ───────────────────────────────────────────────
@@ -404,7 +405,7 @@ class SendLedger:
                 str(due), str(self.settings.held_s), str(self.settings.held_max))
             return HoldState.HELD if int(held or 0) else HoldState.CLEAR
         except Exception as exc:  # noqa: BLE001 — see above
-            self._failed("hold", tenant_id, exc)
+            self._failed("hold", tenant_id, type(exc).__name__)
             return HoldState.UNKNOWN
 
     async def claim(self, tenant_id: str, channel: str, conv: str, *, now: float,
@@ -422,7 +423,7 @@ class SendLedger:
                                          "1" if ignore_pause is True else "0")
             return ClaimedLines(True, tuple(_texts(raw)))
         except Exception as exc:  # noqa: BLE001 — see above
-            self._failed("claim", tenant_id, exc)
+            self._failed("claim", tenant_id, type(exc).__name__)
             return ClaimedLines(False)
 
     async def due_conversations(self, tenant_id: str, channel: str, *,
@@ -433,7 +434,7 @@ class SendLedger:
         try:
             return _texts(await self._redis.zrangebyscore(key, "-inf", until))
         except Exception as exc:  # noqa: BLE001 — see above
-            self._failed("due", tenant_id, exc)
+            self._failed("due", tenant_id, type(exc).__name__)
             return None
 
     async def drop_held(self, tenant_id: str, channel: str, conv: str) -> bool:
@@ -450,12 +451,12 @@ class SendLedger:
             await write()
             return True
         except Exception as exc:  # noqa: BLE001 — a ledger write never costs a send
-            self._failed(op, tenant_id, exc)
+            self._failed(op, tenant_id, type(exc).__name__)
             return False
 
-    def _failed(self, op: str, tenant_id: str, exc: Exception) -> None:
+    def _failed(self, op: str, tenant_id: str, error: str) -> None:
         logger.warning("event=ledger_store_failed op=%s tenant_sha=%s error=%s", op,
-                       digest_of(self._digest, tenant_id), type(exc).__name__)
+                       digest_of(self._digest, tenant_id), error)
 
 
 class SendLedgerChannel:
@@ -479,16 +480,21 @@ class SendLedgerChannel:
 
     async def send(self, recipient: str, message: Any) -> Any:
         """Send through the wrapped channel, with the ledger written before and after. A reaction is no
-        message anybody could take for the team's, so it leaves no mark."""
+        message anybody could take for the team's, so it leaves no mark. What the channel raises is raised
+        again by its class, its answer and its status (:func:`cogno_gateway.failure.without_text`)."""
         if getattr(message, "reaction", None):
             return await self._inner.send(recipient, message)
         where = (self._tenant_id, str(getattr(self._inner, "name", "") or ""), str(recipient or ""))
         await self._ledger.send_started(*where)
+        result: Any = None
+        failed: Optional[Exception] = None
         try:
             result = await self._inner.send(recipient, message)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 — raised below, once this handler has ended
+            failed = without_text(exc)
+        if failed is not None:
             await self._ledger.send_unnamed(*where)
-            raise
+            raise failed
         ids = [str(i) for i in (getattr(result, "message_ids", None) or []) if i]
         if bool(getattr(result, "ok", False)) and ids:
             await self._ledger.send_named(*where, ids)

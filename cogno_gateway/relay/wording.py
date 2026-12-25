@@ -96,10 +96,13 @@ class Wording:
         if not str(self.assistants.get(self.fallback_lang) or "").strip():
             raise ValueError("the fallback language needs a name for the assistant")
         for key, names in TEXT_FIELDS.items():
+            said, error = "", ""
             try:
                 said = self.text(key, self.fallback_lang, **{n: 1 if n in ("n", "i") else "x" for n in names})
             except Exception as exc:  # noqa: BLE001 — whatever is wrong with it, it is this key's
-                raise ValueError(f"no usable sentence for {key!r} ({type(exc).__name__})") from None
+                error = type(exc).__name__
+            if error:
+                raise ValueError(f"no usable sentence for {key!r} ({error})")
             if not isinstance(said, str) or not said.strip():
                 raise ValueError(f"the sentence for {key!r} is empty")
 

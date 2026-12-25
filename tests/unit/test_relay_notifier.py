@@ -212,7 +212,10 @@ async def test_a_failed_or_lost_send_is_never_a_delivery(answer, state, reason):
     for outcome in (await rig.notifier.to_room("acme", ROOM, "x"),
                     await rig.notifier.send_poll("acme", ROOM, question="?", options=["a", "b"], room=True)):
         assert (outcome.state, outcome.reason, outcome.reached, bool(outcome)) == (state, reason, True, False)
-        assert outcome.answer is answer
+        if isinstance(answer, Exception):                             # its class, and none of its words
+            assert (type(outcome.answer), str(outcome.answer)) == (type(answer), type(answer).__name__)
+        else:
+            assert outcome.answer is answer
         assert outcome.may_retry is (state is S.NOT_SENT)
     assert len(rig.channel.sent) == 2 and rig.heard == []            # asked once each, and nothing counted
 

@@ -41,6 +41,9 @@ from cogno_gateway.net import is_family_walk
 #: value (a header, a body) that cannot be encoded.
 CALL_ERRORS = (httpx.HTTPError, httpx.InvalidURL, UnicodeEncodeError)
 
+#: The attributes a replacement keeps (:func:`without_text`): the answer, and the request it is about.
+_KEPT = ("response", "request", "_request")
+
 #: What a Telegram bot token becomes wherever a text that may hold it is reported. The token sits in
 #: the PATH of every Bot API URL (``/bot<TOKEN>/sendMessage``), so masking the value turns that segment
 #: into ``/bot[token]/`` and leaves the rest of the text readable.
@@ -93,13 +96,23 @@ def without_text(exc: Exception) -> Exception:
 
     A value that could not be encoded becomes an ``httpx.LocalProtocolError`` that names it: that
     exception holds the whole value in its arguments, and the request was never written, which is what
-    ``LocalProtocolError`` says."""
+    ``LocalProtocolError`` says.
+
+    Of the attributes only those two are kept: another one may hold what the message held. A class that
+    cannot be made without its arguments, or that writes its own message out of something else, is a
+    ``RuntimeError`` with the same words."""
     if isinstance(exc, UnicodeEncodeError):
         return httpx.LocalProtocolError(type(exc).__name__)
-    clean = type(exc).__new__(type(exc))
-    clean.args = (failure_detail(exc),)
-    clean.__dict__.update({k: v for k, v in vars(exc).items() if k != "__notes__"})
-    return clean
+    detail = failure_detail(exc)
+    try:
+        clean = type(exc).__new__(type(exc))
+        clean.args = (detail,)
+        clean.__dict__.update({k: v for k, v in vars(exc).items() if k in _KEPT})
+        if str(clean).strip("'\"") == detail:
+            return clean
+    except Exception:  # noqa: BLE001 — see the last paragraph above
+        pass
+    return RuntimeError(detail)
 
 
 def redact_token(text: str, token: str) -> str:

@@ -41,8 +41,9 @@ from dataclasses import dataclass, field, replace
 from typing import (Any, Awaitable, Callable, Mapping, Optional, Protocol, Sequence, runtime_checkable)
 from uuid import uuid4
 
+from cogno_gateway.failure import failure_status, without_text
 from cogno_gateway.relay._log import Digest, digest_of, word_of
-from cogno_gateway.relay.delivery import DeliveryState, state_of
+from cogno_gateway.relay.delivery import DeliveryState, state_of, state_of_failure
 from cogno_gateway.relay.wording import Wording
 
 __all__ = [
@@ -581,9 +582,9 @@ class SweepOutcome:
 class RelayOptions:
     """What a host may loosen, each by the literal ``True`` and each with what it costs.
 
-    ``raise_errors``: an exception of the sender, of the history or of ``on_finish`` leaves the method as it
-    came. What was left to do is not done: a client not told that the conversation ended, a contact in line
-    not called.
+    ``raise_errors``: an exception of the sender, of the history or of ``on_finish`` leaves the method, by its
+    class, its answer and its status (:func:`cogno_gateway.failure.without_text`). What was left to do is not
+    done: a client not told that the conversation ended, a contact in line not called.
     ``mark_reminder_after_sending``: the reminder is marked when it went out. Two passes at once send two,
     and one whose answer was lost is sent again.
     ``confirm_in_doubt``: the attendant is told "sent" about a first message that may not have arrived, for
@@ -720,7 +721,7 @@ class HumanRelay:
 
     async def _from_attendant(self, row: Handoff, text: str, send: Sender,
                               language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
-        if self._is_mistyped(row.tenant_id, text):
+        if await self._is_mistyped(row.tenant_id, text):
             await self._say(send, row.agent_id, "bad_command", await self.wording.language(language))
             logger.info("event=relay_command_not_carried tenant_sha=%s", self._sha(row.tenant_id))
             return RelayOutcome(True, "mistyped")
@@ -738,24 +739,21 @@ class HumanRelay:
                             client=row.client_label)
         return RelayOutcome(True, "agent", state)
 
-    def _is_mistyped(self, tenant_id: str, text: str) -> bool:
+    async def _is_mistyped(self, tenant_id: str, text: str) -> bool:
         """A search that fails cannot say the word is no slip, so it is not carried, and the attendant is
         told so."""
-        try:
+        async def _search() -> bool:
             return self.commands.is_mistyped(text)
-        except Exception as exc:  # noqa: BLE001 — see above
-            self._hook_failed("search_name", tenant_id, exc)
-            return True
+        known, slip = await self._ask("search_name", tenant_id, _search)
+        return slip if known else True
 
     async def _history_text(self, row: Handoff, asked: str, lang: str, history: Any) -> str:
         if history is None:
             return self.wording.say("history_unavailable", lang)
-        try:
-            turns = await history(row.tenant_id, row.client_id, self.commands.history_limit(asked))
-        except Exception as exc:  # noqa: BLE001 — the attendant is told, and the conversation goes on
-            self._hook_failed("history", row.tenant_id, exc)
-            return self.wording.say("history_unavailable", lang)
-        return self.history_text(row.client_label, turns, lang)
+        known, turns = await self._ask("history", row.tenant_id, lambda: history(
+            row.tenant_id, row.client_id, self.commands.history_limit(asked)))
+        return (self.history_text(row.client_label, turns, lang) if known      # the conversation goes on
+                else self.wording.say("history_unavailable", lang))
 
     def history_text(self, client_label: str, turns: "Sequence[tuple[str, str]]", lang: str = "") -> str:
         """The earlier conversation as the attendant reads it: ``(what the contact wrote, the reply)``, each
@@ -788,10 +786,8 @@ class HumanRelay:
         if not await self.store.finish(row.tenant_id, row.id):
             return FinishOutcome(False)
         if on_finish is not None:
-            try:
-                await on_finish(row)
-            except Exception as exc:  # noqa: BLE001 — the people of this conversation are still told
-                self._hook_failed("on_finish", row.tenant_id, exc)
+            keep = on_finish
+            await self._ask("on_finish", row.tenant_id, lambda: keep(row))   # they are still told
         name = await self.wording.assistant(assistant_name, lang or self.wording.fallback_lang)
         agent = await self._say(send, row.agent_id, "finished_agent", lang, client=row.client_label)
         client = await self._goodbye(send, row, "finished_client", "finished_client_paused", lang, name,
@@ -913,16 +909,17 @@ class HumanRelay:
             late = self.options.mark_reminder_after_sending is True
             if not late and not await self.store.mark_reminded(row.tenant_id, row.id):
                 continue
+            failed: Optional[Exception] = None
             try:
                 state = await self._say(send, row.agent_id, "reminder", lang, client=row.client_label)
-            except Exception as exc:
-                if not late and state_of(exc) is DeliveryState.NOT_SENT:
-                    await self.store.unmark_reminded(row.tenant_id, row.id)
-                raise
+            except Exception as exc:  # noqa: BLE001 — raised below, once the mark is right
+                state, failed = state_of_failure(type(exc), failure_status(exc)), without_text(exc)
+            if state is DeliveryState.NOT_SENT and not late:
+                await self.store.unmark_reminded(row.tenant_id, row.id)
+            if failed is not None:
+                raise failed
             if state is DeliveryState.NOT_SENT:
                 not_sent += 1
-                if not late:
-                    await self.store.unmark_reminded(row.tenant_id, row.id)
                 continue
             if late:
                 await self.store.mark_reminded(row.tenant_id, row.id)
@@ -943,13 +940,15 @@ class HumanRelay:
         left to do still happens."""
         answer: Any = None
         error = "none"
+        failed: Optional[Exception] = None
         try:
             answer = await send(to, text)
             state = state_of(answer)
         except Exception as exc:  # noqa: BLE001 — see above
-            if self.options.raise_errors is True and not courtesy:
-                raise
-            state, error = state_of(exc), type(exc).__name__
+            state, error = state_of_failure(type(exc), failure_status(exc)), type(exc).__name__
+            failed = without_text(exc)
+        if failed is not None and self.options.raise_errors is True and not courtesy:
+            raise failed
         # A sender that answers nothing leaves every message in doubt, and a line for each would say nothing.
         if error != "none" or state is DeliveryState.NOT_SENT or (
                 state is DeliveryState.UNKNOWN and answer is not None):
@@ -966,34 +965,39 @@ class HumanRelay:
     async def _is_paused(self, paused: "Optional[Callable[[], Awaitable[bool]]]", tenant_id: str) -> bool:
         if paused is None:
             return False
-        try:
-            return bool(await paused())
-        except Exception as exc:  # noqa: BLE001 — not knowing who answers next, nobody is promised
-            self._hook_failed("paused", tenant_id, exc)
-            return True
+        ask = paused
+
+        async def _read() -> bool:
+            return bool(await ask())
+        known, gone = await self._ask("paused", tenant_id, _read)
+        return gone if known else True                       # not knowing who answers next, nobody is promised
 
     async def _times(self, times_for: "Callable[[str], Awaitable[tuple[int, int]]]",
                      tenant_id: str) -> "tuple[int, int]":
-        try:
+        async def _read() -> "tuple[Any, Any]":
             reminder, idle = await times_for(tenant_id)
-        except Exception as exc:  # noqa: BLE001 — a company whose clocks cannot be read has the defaults
-            self._hook_failed("times", tenant_id, exc)
-            reminder = idle = None  # type: ignore[assignment]
-        return self.times.read(reminder, idle)
+            return reminder, idle
+        known, clocks = await self._ask("times", tenant_id, _read)
+        return self.times.read(*(clocks if known else (None, None)))      # unreadable: the defaults
 
     async def _sender(self, send_for: "Callable[[str], Awaitable[Optional[Sender]]]",
                       tenant_id: str) -> Optional[Sender]:
-        try:
-            return await send_for(tenant_id)
-        except Exception as exc:  # noqa: BLE001 — one company with no channel never stops the others
-            self._hook_failed("send_for", tenant_id, exc)
-            return None
+        _, send = await self._ask("send_for", tenant_id, lambda: send_for(tenant_id))
+        return send                                    # one company with no channel never stops the others
 
-    def _hook_failed(self, hook: str, tenant_id: str, exc: Exception) -> None:
+    async def _ask(self, hook: str, tenant_id: str,
+                   call: "Callable[[], Awaitable[Any]]") -> "tuple[bool, Any]":
+        """What a reader or a hook of the host answers: ``(True, answer)``, or ``(False, None)`` when it
+        failed, and the class of the error is logged."""
+        try:
+            return True, await call()
+        except Exception as exc:  # noqa: BLE001 — see above
+            error, failed = type(exc).__name__, without_text(exc)
         if self.options.raise_errors is True:
-            raise exc
+            raise failed
         logger.warning("event=relay_hook_failed hook=%s tenant_sha=%s error=%s", hook,
-                       self._sha(tenant_id), type(exc).__name__)
+                       self._sha(tenant_id), error)
+        return False, None
 
     def _now(self, now: "Optional[float]") -> float:
         t = self._clock() if now is None else now
