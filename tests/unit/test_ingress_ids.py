@@ -225,6 +225,7 @@ def test_what_is_not_a_number_is_left_alone():
     assert normalize_whatsapp_id("US.aB") == "US.aB" and normalize_whatsapp_id("US.ENT.aB") == "US.ENT.aB"
     assert normalize_whatsapp_id("US.aB-c") == "us.ab-c" and normalize_whatsapp_id("xUS.aB") == "xus.ab"
     assert normalize_whatsapp_id("9" * 40) == "9" * 40                # digits alone hide no second number
+    assert normalize_whatsapp_id("+99 " + "0" * 13) == "99" + "0" * 13          # fifteen, the longest there is
     assert not same_whatsapp_id("", "")
     assert not same_whatsapp_id(None, None)
 

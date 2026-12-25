@@ -229,6 +229,16 @@ def test_what_the_adapter_is_handed():
     assert build(row("telegram", {"token": "t"}))._cfg.instance == ""
 
 
+@pytest.mark.parametrize("creds", [{}, {"base_url": None}, {"base_url": ""}], ids=["absent", "null", "blank"])
+def test_a_row_that_names_no_address_uses_the_providers_own(creds):
+    """No address was typed, so there is none to guard, and the Cloud API's own is what is called."""
+    creds = {"token": "t", "instance": "one", "secret": SECRET, **creds}
+    channel = build(row("meta", creds), guarded_class=None)
+    assert type(channel) is WhatsAppCloudChannel and channel._cfg.base_url == ""
+    assert channel._base.startswith("https://graph.facebook.com/")
+    assert build(row("telegram", creds))._cfg.base_url == ""
+
+
 @pytest.mark.parametrize("blob", ["", None], ids=["blank", "none"])
 def test_a_row_never_filled_in_is_a_channel_with_no_secret(blob):
     cfg = StoredChannelConfig("fern", "web", blob, "door-1")
@@ -430,6 +440,26 @@ def test_the_hosts_layer_goes_around_every_channel_or_the_channel_is_left_out(ca
     assert registry.keys() == ["door-1"] and "private" not in caplog.text
 
 
+async def test_a_start_and_a_sync_put_the_hosts_layer_around_every_channel():
+    layers = {}
+
+    def layer(channel, tenant_id):
+        layers[tenant_id] = WebChannel()
+        return layers[tenant_id]
+
+    store = await stored(row(key="fern-door"), row(tenant="moss", key="moss-door"))
+    registry = await build_registry(store, build=live, wrap=layer)
+    assert set(layers) == {"fern", "moss"}
+    assert all(registry.get(f"{tenant}-door").channel is layers[tenant] for tenant in layers)
+    started = dict(layers)
+    assert await sync_channel(registry, store, "fern", "telegram", build=live, wrap=layer) is True
+    assert registry.get("fern-door").channel is layers["fern"] is not started["fern"]
+    assert registry.get("moss-door").channel is started["moss"]
+    # with a layer that fails, neither of them opens a channel without it
+    assert await sync_channel(registry, store, "fern", "telegram", build=live, wrap=lambda c, t: None) is False
+    assert (await build_registry(store, build=live, wrap=lambda c, t: None)).keys() == []
+
+
 async def test_a_change_is_live_at_once():
     registry = ChannelRegistry()
     store = await stored(row(key="old"), row("web", key="web-door"), row(tenant="moss", key="moss-door"))
@@ -486,6 +516,25 @@ async def test_an_old_key_closes_while_another_sync_is_still_reading():
         await asyncio.sleep(0)
         assert registry.get("old") is None
     assert await waiting is False
+
+
+async def test_a_reading_that_ends_while_another_waits_leaves_no_old_key_open():
+    class Failing(InMemoryChannelConfigStore):
+        async def list_channels(self, tenant_id):
+            assert registry.get("old") is None
+            raise ConnectionError
+
+    class Slow(InMemoryChannelConfigStore):
+        async def list_channels(self, tenant_id):
+            await asyncio.sleep(0.01)
+            return [row(key="old")]
+
+    registry = ChannelRegistry()
+    first = asyncio.ensure_future(sync_channel(registry, Slow(), "fern", "telegram", build=live))
+    await asyncio.sleep(0)
+    with pytest.raises(ConnectionError):
+        await sync_channel(registry, Failing(), "fern", "telegram", build=live)
+    assert await first is True and registry.get("old") is None
 
 
 async def test_an_older_reading_is_never_registered_over_a_newer_one():

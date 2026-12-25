@@ -235,6 +235,22 @@ def test_no_turn_joins_more_than_the_most_it_may(sent, most, turns):
     assert ended == (0.0 if sent % most == 0 else 5.0)               # the last one is not full, and waits
 
 
+def test_an_owner_that_leaves_does_not_close_the_window_after_its_own():
+    async def scenario(make, elapsed):
+        window = make(max_messages=2)
+        first = start(window, "a")
+        await asyncio.sleep(1)
+        assert await window.collect(FERN, "b", claims=[]) is None
+        second = start(window, "c")
+        assert await first == "a\nb"
+        assert window.is_open(FERN)
+        await asyncio.sleep(1)
+        assert await window.collect(FERN, "d", claims=[]) is None
+        return await second, elapsed()
+
+    assert play(scenario) == ("c\nd", 2.0)
+
+
 def test_a_message_that_may_only_join_does_not_join_a_full_window():
     async def scenario(make, elapsed):
         window = make(max_messages=2)

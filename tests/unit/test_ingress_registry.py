@@ -94,7 +94,8 @@ def test_the_claim_that_is_left_opens_again(order, leaves, stays):
     registry.withdraw(leaves, "web")
     assert registry.get("door").tenant_id == stays and registry.keys() == ["door"]
     registry.withdraw(stays, "web")
-    assert registry.get("door") is None and claimed(registry, (leaves, "web")) == 0
+    assert registry.get("door") is None and registry._claims == {}     # nothing is kept of a key nobody claims
+    assert claimed(registry, (leaves, "web")) == 0
 
 
 def test_a_closed_door_keeps_its_claim():
