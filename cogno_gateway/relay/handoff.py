@@ -39,7 +39,9 @@ touched for a while, after the attendant was reminded once (:meth:`HumanRelay.ex
 
 **An ending has one edge.** A message is sent only while its conversation is open, and marking the activity
 is the step that says so (:meth:`HandoffStore.touch`), just before the send. A sweep that found the
-conversation silent ends it only if nobody wrote since (:meth:`HandoffStore.finish`, ``quiet_since``).
+conversation silent ends it only if nobody wrote since (:meth:`HandoffStore.finish`, ``quiet_since``). And nobody
+ends a conversation while its notice may be on its way (:meth:`HandoffStore.call`): the notice would be read after
+the next conversation began, and the answer to the one contact would go to the other.
 
 **What stays open.** Each of these is counted by ``tests/unit/relay_storm.py``, and none of them gives a text to
 somebody it was not written for:
@@ -392,8 +394,9 @@ class HandoffStore(Protocol):
       two on the other side, looks whether the attendant is free, and writes;
     * :meth:`promote` and :meth:`finish` change a row only from the state it is expected in, and answer
       one caller;
-    * :meth:`call` lets one caller at a time tell the attendant, and :meth:`mark_announced` answers one of
-      them and hands over, in that same step, what the contact wrote while they waited;
+    * :meth:`call` lets one caller at a time tell the attendant, or end the conversation before they were told,
+      and :meth:`mark_announced` answers one of them and hands over, in that same step, what the contact wrote
+      while they waited;
     * :meth:`touch` marks an activity only in a row that is active, and :meth:`finish` with ``quiet_since``
       ends one only if nobody did: whichever comes first, the other changes nothing;
     * :meth:`record_message` keeps a line for a contact who waits only while they do (``waiting``);
@@ -430,9 +433,9 @@ class HandoffStore(Protocol):
         ...
 
     async def call(self, tenant_id: str, handoff_id: str, *, at: float, called_before: float) -> bool:
-        """The caller is about to tell the attendant again: :attr:`Handoff.called_at` becomes ``at``, only
-        in an active row that was not announced and that nobody called after ``called_before``. ``False``
-        when nothing changed, and then the caller says nothing."""
+        """The caller is about to tell the attendant again, or to end a conversation they were not told of:
+        :attr:`Handoff.called_at` becomes ``at``, only in an active row that was not announced and that nobody
+        called after ``called_before``. ``False`` when nothing changed, and then the caller does neither."""
         ...
 
     async def mark_announced(self, tenant_id: str, handoff_id: str, *, at: float) -> "Optional[list[str]]":
@@ -685,8 +688,9 @@ class RelayOutcome:
 
 @dataclass(frozen=True)
 class FinishOutcome:
-    """``closed`` is false when somebody else had already ended it, and then nothing was said. ``promoted``
-    is the conversation the attendant got next."""
+    """``closed`` is false when nothing was ended, and then nothing was said: somebody else had already ended it,
+    or the attendant is being told whom they are with at this moment, and it is still open
+    (:meth:`HumanRelay.finish`). ``promoted`` is the conversation the attendant got next."""
 
     closed: bool
     agent: DeliveryState = DeliveryState.NOT_SENT
@@ -1066,11 +1070,15 @@ class HumanRelay:
                      promote: bool = True) -> FinishOutcome:
         """End an active handoff: the attendant's word and a button of a panel both come here.
 
+        One that was not announced yet is not ended while its notice may be on its way: that notice would be read
+        after the next conversation began, and the attendant would answer this contact in that one. Ask again when
+        the row has an ``announced_at``, or a minute after the last notice (``called_at``).
+
         Whoever ends it announces it, once: ``on_finish`` (the host keeps what was said), the attendant, the
         contact, and then the next in line is called, unless ``promote=False``, which leaves them to the next
         pass of :meth:`expire`. ``paused`` says that nobody answers after the attendant, and the contact is
         then promised nothing; that it could not be asked reads the same."""
-        if not await self.store.finish(row.tenant_id, row.id):
+        if not await self._ends(row):
             return FinishOutcome(False)
         if on_finish is not None:
             keep = on_finish
@@ -1083,6 +1091,18 @@ class HumanRelay:
                                              lang=lang, assistant_name=assistant_name, paused=paused)
                      if promote else None)
         return FinishOutcome(True, agent, client, following)
+
+    async def _ends(self, row: Handoff) -> bool:
+        """End it in the store, once, unless somebody may be telling the attendant whom they are with."""
+        if row.announced_at is None:
+            if row.status == QUEUED and await self.store.finish(row.tenant_id, row.id, was=QUEUED):
+                return True                                  # nobody is told of a contact in line that it is their turn
+            at = self._now(None)
+            if not await self.store.call(row.tenant_id, row.id, at=at, called_before=at - _CALL_S):
+                still = await self.store.active_by_id(row.tenant_id, row.id)      # announced since it was read?
+                if still is None or still.announced_at is None:
+                    return False
+        return await self.store.finish(row.tenant_id, row.id)
 
     async def promote_next(self, *, tenant_id: str, agent_id: str, send: Sender, lang: str = "",
                            assistant_name: "Optional[Callable[[], Awaitable[str]]]" = None,

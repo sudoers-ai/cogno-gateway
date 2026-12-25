@@ -948,6 +948,10 @@ What the host runs, and keeps:
 - Call `expire` and `remind` on a timer, about once a minute. They are safe in two processes at once. `expire`
   also calls whoever is first in a line nobody called, says again a notice that ended in doubt, and gives a
   contact back after five minutes with no notice accepted. While that lasts, what they write is `queued`.
+- **A button that ends a conversation** calls `finish` and reads its answer. While the notice to the attendant may
+  be on its way (no `announced_at`, and less than a minute since `called_at`) it answers `closed=False`: the
+  conversation is still open, and nothing was said to anybody. Offer the button only for a row with an
+  `announced_at`, or say that it can be tried again in a minute.
 - `HandoffStore.open`, `promote`, `call`, `mark_announced`, `record_message`, `touch`, `finish` and
   `mark_reminded` are one step each. In PostgreSQL that is a transaction that locks the attendant, and a partial
   unique index on the active row of (company, attendant) next to the one of (company, client). **Give a new

@@ -494,8 +494,8 @@ async def test_a_contact_whose_conversation_ended_is_not_told_it_is_their_turn()
 
 @pytest.mark.parametrize("arrives", [True, False])
 async def test_a_conversation_that_ends_while_its_notice_is_on_its_way(arrives):
-    """Ended from a panel. The notice is read after the goodbye, so what is over is said last; and the
-    contact hears one goodbye, whether the notice went or not."""
+    """Ended from a panel, more than a minute after the notice left. The notice is read after the goodbye, so what
+    is over is said last; and the contact hears one goodbye, whether the notice went or not."""
     rig = Rig()
     row = (await rig.start()).handoff
     waiting = (await rig.start("two")).handoff
@@ -504,7 +504,8 @@ async def test_a_conversation_that_ends_while_its_notice_is_on_its_way(arrives):
 
     async def slow(to, text):
         if text.startswith("promoted|"):
-            await rig.relay_of.finish(waiting, send=rig.send)
+            rig.now += 60
+            assert await rig.relay_of.finish(waiting, send=rig.send)
             if not arrives:
                 raise REFUSED
         return await rig.send(to, text)
@@ -513,6 +514,69 @@ async def test_a_conversation_that_ends_while_its_notice_is_on_its_way(arrives):
     assert [t for to, t in said if to == "two"] == ["finished_client|Bot"]
     assert [t for to, t in said if to == "Sable"] == (
         ["finished_agent|Two", "promoted|Two", "finished_agent|Two"] if arrives else ["finished_agent|Two"])
+
+
+@pytest.mark.parametrize("in_line", [False, True], ids=["opened", "called from the line"])
+@pytest.mark.parametrize("first, second", [("moss", "fenn"), ("fenn", "moss")])
+async def test_what_is_written_to_one_contact_never_reaches_the_next_when_a_panel_ends_the_first(first, second, in_line):
+    """The panel acts while the notice of the first conversation is on its way, and another contact asks for a
+    person before it arrives. The attendant reads the first name last, and answers that one."""
+    rig, ends = Rig(), []
+
+    async def meanwhile():
+        row = await rig.store.active_by_client("acme", first)
+        ends.append(bool(await rig.relay_of.finish(row, send=rig.send)))
+        rig.now += 1
+        await rig.start(second)
+        rig.now += 1
+
+    async def slow(to, text):
+        if text.split("|")[0] in ("opening", "promoted") and not ends:
+            await meanwhile()
+        return await rig.send(to, text)
+    if in_line:
+        before = (await rig.start("before")).handoff
+        await rig.start(first)
+        await rig.relay_of.finish(before, send=slow)
+    else:
+        await rig.start(first, send=slow)
+    rig.now += 1
+    notices = [t for to, t in rig.said() if to == "Sable" and t.split("|")[0] in ("opening", "promoted")]
+    assert notices[-1].split("|")[1] == first.title()
+    outcome = await rig.write("Sable", "only for the first")
+    assert [to for to, t in rig.said() if t == "only for the first"] == [first] and outcome.delivery is S.SENT
+    assert ends == [False]                                                # and once it was read, it can be ended
+    outcome = await rig.relay_of.finish(await rig.store.active_by_client("acme", first), send=rig.send)
+    assert outcome and outcome.promoted.client_id == second
+
+
+async def test_a_conversation_is_ended_from_outside_when_nobody_is_telling_the_attendant():
+    """In doubt, a minute after the last notice; read before it was announced, at once; in line, at once."""
+    rig, kept = Rig(), []
+
+    async def keep(ended):
+        kept.append(ended.client_id)
+    rig.answers["Sable"] = LOST
+    row = (await rig.start()).handoff
+    waiting = (await rig.start("two")).handoff
+    rig.said()
+    rig.now += 59
+    outcome = await rig.relay_of.finish(row, send=rig.send, on_finish=keep)
+    assert (bool(outcome), outcome.promoted, rig.said(), kept) == (False, None, [], [])
+    assert rig.statuses() == [ACTIVE, QUEUED]
+    assert await rig.relay_of.finish(waiting, send=rig.send, on_finish=keep)
+    assert rig.statuses() == [ACTIVE, H.FINISHED]
+    rig.now += 1
+    assert await rig.relay_of.finish(row, send=rig.send, on_finish=keep)
+    assert kept == ["two", "cli"] and rig.statuses() == [H.FINISHED, H.FINISHED]
+    assert not await rig.relay_of.finish(row, send=rig.send, on_finish=keep) and len(kept) == 2
+    rig.answers = {}
+    known = await rig.store.open("acme", "cli", "Sable", client_label="Cli")
+    assert await rig.store.mark_announced("acme", known.id, at=rig.now) == []
+    assert known.announced_at is None and await rig.relay_of.finish(known, send=rig.send)
+    called = await rig.store.open("acme", "cli", "Sable", client_label="Cli")
+    was_in_line = H.replace(called, status=QUEUED)                        # called since the panel read it
+    assert not await rig.relay_of.finish(was_in_line, send=rig.send) and rig.statuses()[-1] == ACTIVE
 
 
 async def test_a_notice_somebody_else_got_through_is_followed_up_once():

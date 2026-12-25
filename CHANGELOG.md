@@ -47,8 +47,9 @@
     queue, a reminder and two clocks, over a `HandoffStore` whose steps are atomic. A conversation begins only
     when the channel ACCEPTED the notice to the attendant: until then what the contact writes is kept, and a
     notice in doubt is said again. `relay` has to be told when a message ARRIVED: what an attendant wrote
-    before that notice is carried nowhere (`late`). Nobody attends one conversation and is the contact of
-    another. The words are the host's (`wording.Wording`), and so are the roles, the commands and the times.
+    before that notice is carried nowhere (`late`), and nobody ends a conversation while its notice may be on
+    its way. Nobody attends one conversation and is the contact of another. The words are the host's
+    (`wording.Wording`), and so are the roles, the commands and the times.
   - `send_ledger.SendLedger`: somebody of the team answers from their own phone, and the agent waits. Every
     reading of the store has a third answer for a store that is down, and `agent_may_answer` makes the host say
     what the agent does then (`when_unknown=`, with no default). Redis from 2.6.12 on, and not a cluster.
