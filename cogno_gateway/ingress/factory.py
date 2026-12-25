@@ -75,17 +75,24 @@ class GuardedClass(Protocol):
         ...
 
 
+def _json_object(blob: Any) -> "Optional[dict[str, Any]]":
+    """``blob`` as a JSON object, or ``None``. The parser's error is dropped here and nothing is raised in its
+    place: it holds the whole document, and whatever is raised in a handler keeps it."""
+    try:
+        read = json.loads(blob or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return read if isinstance(read, dict) else None
+
+
 def _credentials(blob: Any, unreadable_as_empty: bool) -> "dict[str, Any]":
     """The row's credentials. The four texts an adapter reads are checked: a number where a secret should be
     would fail on every delivery instead of here."""
-    try:
-        creds = json.loads(blob or "{}")
-        if not isinstance(creds, dict):
-            raise TypeError
-    except (ValueError, TypeError, RecursionError):
+    creds = _json_object(blob)
+    if creds is None:
         if unreadable_as_empty is True:
             return {}
-        raise UnreadableCredentials("the stored credentials cannot be read") from None
+        raise UnreadableCredentials("the stored credentials cannot be read")
     if unreadable_as_empty is not True:
         for name in ("token", "base_url", "instance", "secret"):
             if creds.get(name) is None:

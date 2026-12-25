@@ -173,6 +173,32 @@ def test_credentials_that_cannot_be_read_are_an_error(blob):
             build(row(creds=blob), unreadable_as_empty=almost)
 
 
+def _everything_behind(error):
+    """Every text an exception, and each one it keeps behind it, holds in its arguments or attributes."""
+    seen, texts, waiting = set(), [], [error]
+    while waiting:
+        one = waiting.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        texts += [str(one), repr(one), repr(one.args), repr(vars(one))]
+        waiting += [one.__cause__, one.__context__, *(a for a in one.args if isinstance(a, BaseException))]
+    return texts
+
+
+@pytest.mark.parametrize("blob", ['{"token": "planted-marker"', '["planted-marker"]', '"planted-marker"',
+                                  "planted-marker", b"planted-marker\xff", '{"token": ["planted-marker"]}',
+                                  '{"n": "planted-marker", ' + "[" * 100_000],
+                         ids=["cut", "list", "text", "words", "bytes", "not a text", "deep"])
+def test_the_error_keeps_nothing_of_the_credentials_it_could_not_read(blob):
+    """A parser's error holds the whole document it was reading, and an exception raised while another is
+    being handled holds that one."""
+    with pytest.raises(UnreadableCredentials) as said:
+        build(row(creds=blob))
+    assert said.value.__cause__ is said.value.__context__ is None
+    assert [text for text in _everything_behind(said.value) if "planted-marker" in text] == []
+
+
 def test_the_option_does_not_touch_credentials_that_can_be_read():
     channel = build(row(), unreadable_as_empty=True)
     assert (channel._cfg.token, channel._cfg.secret) == ("bot-token", SECRET)
