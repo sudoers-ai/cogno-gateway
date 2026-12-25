@@ -187,7 +187,9 @@ class GroupStore(Protocol):
         ...
 
     async def upsert(self, group: Group) -> None:
-        """Register a room, or rename one. A room that exists keeps its policy: renaming never opens it."""
+        """Register a room, with its name, ``provider`` and ``channel_key``, or rename one. A room that exists
+        keeps its policy, so renaming never opens it, and its key. It keeps its ``provider`` too, and one that
+        differs raises ``ValueError`` and writes nothing: rename a room from the row :meth:`list_groups` gave."""
         ...
 
     async def delete(self, tenant_id: str, group_id: str) -> bool:
@@ -274,7 +276,10 @@ class InMemoryGroupStore:
         prior = self._by_key.get((group.tenant_id, group.group_id))
         if prior is None:
             self._keep(Group(tenant_id=group.tenant_id, group_id=group.group_id, name=group.name,
+                             provider=group.provider, channel_key=group.channel_key,
                              keep_history=self._keep_history_at_birth))
+        elif group.provider != prior.provider:
+            raise ValueError("the room is registered on another channel")
         else:
             self._keep(replace(prior, name=group.name))
 

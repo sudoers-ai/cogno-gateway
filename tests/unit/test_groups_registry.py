@@ -93,14 +93,38 @@ def test_a_limit_that_is_not_a_whole_number_above_zero_lets_no_name_through(limi
 
 # ── the store ─────────────────────────────────────────────────────────────────────────────────
 
-async def test_registering_writes_the_name_alone_and_renaming_never_opens_the_room():
+async def test_registering_takes_no_policy_and_renaming_never_opens_the_room():
     store = InMemoryGroupStore()
     assert isinstance(store, GroupStore)
     await store.upsert(Group(T, ROOM, "Choir", enabled=True, daily_budget_set=True, persona_id="GUIDE"))
-    assert await _only(store) == Group(T, ROOM, "Choir")                # nothing but the name was taken
+    assert await _only(store) == Group(T, ROOM, "Choir")                # nothing of the policy was taken
     store.put_policy(Group(T, ROOM, "Choir", persona_id="GUIDE", enabled=True))
     await store.upsert(Group(T, ROOM, "Orchestra"))
     assert await _only(store) == Group(T, ROOM, "Orchestra", persona_id="GUIDE", enabled=True)
+
+
+async def test_a_room_registered_by_hand_keeps_the_channel_and_the_key_it_was_given():
+    store = InMemoryGroupStore()
+    born = Group(T, ROOM, "Choir", provider="whatsapp", channel_key="hook-1")
+    await store.upsert(dataclasses.replace(born, enabled=True, bot_lid="9@lid"))
+    assert await _only(store) == born
+    await store.upsert(dataclasses.replace(born, name="Orchestra", channel_key="hook-2"))
+    assert await _only(store) == dataclasses.replace(born, name="Orchestra")    # its key is the first one
+
+
+@pytest.mark.parametrize("was, said", [("whatsapp", "telegram"), ("telegram", "whatsapp"), ("whatsapp", ""),
+                                       ("whatsapp", None), ("whatsapp", "WhatsApp")],
+                         ids=["to-telegram", "to-whatsapp", "blank", "none", "another-spelling"])
+async def test_a_registration_that_says_another_channel_is_an_error_and_writes_nothing(was, said):
+    store = InMemoryGroupStore()
+    opened = Group(T, ROOM, "Choir", provider=was, channel_key="hook-1", enabled=True, persona_id="GUIDE")
+    store.put_policy(opened)
+    with pytest.raises(ValueError) as refused:
+        await store.upsert(Group(T, ROOM, "Orchestra", provider=said))
+    assert await _only(store) == opened
+    assert all(private not in str(refused.value) for private in (T, ROOM, "Choir", "Orchestra"))
+    await store.upsert(Group(OTHER, ROOM, "Orchestra", provider=said))          # another tenant's is its own
+    assert (await _only(store, OTHER)).provider == said and await _only(store) == opened
 
 
 async def test_the_rooms_of_one_tenant_are_not_the_others():
