@@ -24,7 +24,7 @@ def test_every_event_is_in_the_document_and_every_documented_one_exists():
     written = {EVENT.search(form.value).group(1) for path in MODULES for form, _, _ in log_calls(path)}
     document = (ROOT / "LOGGING.md").read_text(encoding="utf-8")
     section = document.split("### `cogno_gateway.relay`", 1)[1].split("\n## ", 1)[0].split("\n### ", 1)[0]
-    assert len(written) == 14
+    assert len(written) == 15
     assert set(EVENT.findall(section)) == written
 
 

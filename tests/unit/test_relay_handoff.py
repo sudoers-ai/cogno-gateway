@@ -76,7 +76,7 @@ class Rig:
         return await self.relay_of.start(**{**given, **more})
 
     async def write(self, sender, text, **more):
-        given = dict(tenant_id="acme", sender_id=sender, text=text, send=self.send)
+        given = dict(tenant_id="acme", sender_id=sender, text=text, send=self.send, received_at=self.now + 0.5)
         outcome = await self.relay_of.relay(**{**given, **more})
         assert bool(outcome) is outcome.handled is (outcome.kind != "none")      # carried here: no turn runs
         return outcome
@@ -325,6 +325,98 @@ async def test_a_row_that_bridges_somebody_to_themselves_is_closed():
         rig.store._by_id["h"] = row
         assert not await rig.write("cli", "hello")
         assert rig.statuses() == [H.FINISHED] and rig.sent == []
+
+
+# ── when it was written ──────────────────────────────────────────────────────────────────────────
+async def test_what_was_written_before_the_notice_never_reaches_the_next_contact(caplog):
+    """The attendant records a clip for one contact and ends the conversation while its text is being made."""
+    rig = Rig()
+    await rig.start()
+    await rig.start("two")
+    rig.now += 10
+    recorded = rig.now
+    rig.now += 2
+    assert (await rig.write("Sable", "finish")).kind == "finished"            # and the next one is called
+    rig.said()
+    rig.now += 3
+    with caplog.at_level(logging.INFO):
+        outcome = await rig.write("Sable", "your price is ninety", received_at=recorded)
+    assert (outcome.kind, outcome.delivery, rig.said()) == ("late", S.NOT_SENT, [])
+    row = await rig.store.active_by_client("acme", "two")
+    assert await rig.store.messages("acme", row.id) == [] and row.announced_at == 1012.0
+    assert "event=relay_late_refused tenant_sha=sha" in caplog.text and "ninety" not in caplog.text
+    assert (await rig.write("Sable", "good morning")).delivery is S.SENT
+    assert rig.said()[0] == ("two", "good morning")
+
+
+@pytest.mark.parametrize("text", ["finish", "/history", "/oops", "hello"])
+async def test_a_command_of_before_the_notice_is_not_for_this_conversation(text):
+    rig = Rig()
+    await rig.start()
+    rig.said()
+    for early in (999.0, 1000.0):                                           # before it, or as it went
+        outcome = await rig.write("Sable", text, received_at=early)
+        assert (outcome.kind, rig.said(), rig.statuses()) == ("late", [], [ACTIVE])
+    assert (await rig.write("Sable", text, received_at=1000.1)).kind != "late"
+
+
+async def test_while_the_notice_is_on_its_way_the_attendant_is_with_nobody():
+    rig, seen = Rig(), []
+
+    async def slow(to, text):
+        if text.startswith(("opening|", "promoted|")):
+            rig.now += 5
+            seen.append(await rig.write("Sable", "is it done?"))
+            rig.now += 5
+        return await rig.send(to, text)
+    row = (await rig.start(send=slow)).handoff
+    await rig.start("two")
+    outcome = await rig.relay_of.finish(row, send=slow)
+    assert [o.kind for o in seen] == ["late", "late"]
+    assert not any("is it done?" in text for _, text in rig.said())
+    assert (row.announced_at, outcome.promoted.announced_at) == (1010.0, 1020.0)
+    assert (await rig.store.active_by_client("acme", "two")).announced_at == 1020.0
+
+
+async def test_a_contact_is_heard_whenever_they_wrote():
+    rig = Rig()
+    await rig.start()
+    await rig.start("two")
+    rig.said()
+    assert (await rig.write("cli", "from before", received_at=1.0)).kind == "client"
+    assert rig.said() == [("Sable", "client_line|Cli|from before")]
+    assert (await rig.write("two", "from before", received_at=1.0)).kind == "queued"
+
+
+async def test_a_conversation_nobody_announced_is_announced_by_what_the_attendant_writes():
+    """The process that was calling the attendant died between opening the conversation and the notice."""
+    rig = Rig()
+    row = await rig.store.open("acme", "cli", "Sable", client_label="Cli")
+    assert (row.active_since, row.announced_at) == (1000.0, None)
+    rig.now += 59.5
+    assert (await rig.write("Sable", "hello")).kind == "late" and rig.said() == []      # it may be on its way
+    rig.now += 1
+    rig.answers["Sable"] = REFUSED
+    assert (await rig.write("Sable", "hello", language=answering("eo"))).kind == "late"
+    assert (await rig.store.active_by_id("acme", row.id)).announced_at is None
+    rig.answers = {}
+    assert (await rig.write("Sable", "hello", language=answering("eo"))).kind == "late"
+    assert rig.said() == [("Sable", "eo:promoted|Cli")]
+    rig.now += 1
+    assert (await rig.write("Sable", "hello")).kind == "agent" and rig.said()[0] == ("cli", "hello")
+
+
+async def test_when_a_message_arrived_has_to_be_said_and_to_be_a_moment():
+    rig = Rig()
+    await rig.start()
+    rig.said()
+    with pytest.raises(TypeError):
+        await rig.relay_of.relay(tenant_id="acme", sender_id="Sable", text="x", send=rig.send)
+    for bad in (None, float("nan"), float("inf"), True, "1000", rig.now * 1000, rig.now + 301):
+        with pytest.raises(ValueError):
+            await rig.write("Sable", "x", received_at=bad)
+    assert rig.said() == []
+    assert (await rig.write("Sable", "x", received_at=rig.now + 300)).kind == "agent"
 
 
 # ── the words of the attendant ───────────────────────────────────────────────────────────────────
@@ -814,6 +906,8 @@ async def test_no_company_touches_the_row_of_another():
     assert await store.active_by_id("acme", waiting.id) is None
     assert await store.finish("other", row.id) is False and await store.promote("other", waiting.id) is False
     assert await store.mark_reminded("other", row.id) is False
+    for tenant, handoff_id in (("other", row.id), ("acme", "nothing"), ("acme", waiting.id), ("acme", row.id)):
+        assert await store.mark_announced(tenant, handoff_id, at=1.0) is False      # not theirs, in line, twice
     assert await store.messages("other", row.id) == [] and await store.open_for_tenant("other") == []
     with pytest.raises(LookupError):
         await store.record_message("other", row.id, CLIENT_IN, "x")

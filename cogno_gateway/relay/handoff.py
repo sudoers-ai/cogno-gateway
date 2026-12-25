@@ -15,6 +15,13 @@ written meanwhile. Whether the attendant is free and the row that says so are ON
 (:meth:`HandoffStore.open`, :meth:`HandoffStore.promote`): two contacts arriving together are never both
 opened.
 
+**When it was written decides who it was for.** The attendant knows whom they are writing to from the notice
+that a conversation begins. What they wrote BEFORE it (a recording whose text was still being made when they
+ended the last conversation, the ending word typed twice) was for somebody else, and is never carried into
+the conversation that is open now. So :meth:`HumanRelay.relay` has to be told when a message ARRIVED, stamped
+by the host when it received it and not when its text was ready, and it is compared with
+:attr:`Handoff.announced_at`. What a contact writes is always their own, and goes to whoever attends them.
+
 **Two clocks.** A contact in line for too long goes back to the agent; so does one whose conversation nobody
 touched for a while, after the attendant was reminded once (:meth:`HumanRelay.expire`,
 :meth:`HumanRelay.remind`).
@@ -321,7 +328,10 @@ def render_recent(transcript: "Optional[Sequence[Any]]", *, limit: int, chars: i
 @dataclass(frozen=True)
 class Handoff:
     """One conversation with a person, open or in line. The ids and the name of people are not in the
-    ``repr``."""
+    ``repr``.
+
+    ``active_since`` is when it was opened, ``None`` while it is in line. ``announced_at`` is when the
+    channel took the notice that tells the attendant it begins, ``None`` until then."""
 
     id: str
     tenant_id: str
@@ -333,6 +343,8 @@ class Handoff:
     status: str = ACTIVE
     created_at: float = 0.0
     last_activity_at: float = 0.0
+    active_since: Optional[float] = None
+    announced_at: Optional[float] = None
 
 
 @runtime_checkable
@@ -346,7 +358,7 @@ class HandoffStore(Protocol):
     * :meth:`open` looks for an open row of the client, looks whether the attendant is free, and writes;
     * :meth:`promote` and :meth:`finish` change a row only from the state it is expected in, and answer
       ``True`` to one caller;
-    * :meth:`mark_reminded` answers ``True`` once in the life of a row."""
+    * :meth:`mark_reminded` and :meth:`mark_announced` answer ``True`` once in the life of a row."""
 
     async def open(self, tenant_id: str, client_id: str, agent_id: str, *, client_label: str,
                    session_id: str = "", reason: str = "") -> "Optional[Handoff]":
@@ -369,6 +381,11 @@ class HandoffStore(Protocol):
 
     async def promote(self, tenant_id: str, handoff_id: str) -> bool:
         """``queued`` → ``active``, only while neither the client nor the attendant has an active one."""
+        ...
+
+    async def mark_announced(self, tenant_id: str, handoff_id: str, *, at: float) -> bool:
+        """The attendant was told that this active conversation begins: :attr:`Handoff.announced_at`.
+        ``False`` when it is not active, or was announced already."""
         ...
 
     async def touch(self, tenant_id: str, handoff_id: str) -> None:
@@ -437,7 +454,8 @@ class InMemoryHandoffStore:
         now = self._clock()
         row = Handoff(id=uuid4().hex, tenant_id=tenant_id, client_id=client_id, agent_id=agent_id,
                       session_id=session_id, client_label=client_label, trigger_reason=reason,
-                      status=QUEUED if busy else ACTIVE, created_at=now, last_activity_at=now)
+                      status=QUEUED if busy else ACTIVE, created_at=now, last_activity_at=now,
+                      active_since=None if busy else now)
         self._by_id[row.id] = row
         return row
 
@@ -467,7 +485,15 @@ class InMemoryHandoffStore:
                 or self._where(tenant_id, ACTIVE, client_id=row.client_id)
                 or self._where(tenant_id, ACTIVE, agent_id=row.agent_id)):
             return False
-        self._by_id[handoff_id] = replace(row, status=ACTIVE, last_activity_at=self._clock())
+        now = self._clock()
+        self._by_id[handoff_id] = replace(row, status=ACTIVE, last_activity_at=now, active_since=now)
+        return True
+
+    async def mark_announced(self, tenant_id: str, handoff_id: str, *, at: float) -> bool:
+        row = self._own(tenant_id, handoff_id)
+        if row is None or row.status != ACTIVE or row.announced_at is not None:
+            return False
+        self._by_id[handoff_id] = replace(row, announced_at=at)
         return True
 
     async def touch(self, tenant_id: str, handoff_id: str) -> None:
@@ -545,8 +571,10 @@ class StartOutcome:
 class RelayOutcome:
     """``handled``: the message belonged to a handoff, so the host runs no turn. It is what ``bool()``
     reads. ``kind`` is ``none``, ``client``, ``agent``, ``queued``, ``finished``, ``history``, ``mistyped``,
-    ``repeat`` or ``already_closed``. ``delivery`` is what became of the message it was carried in, ``None``
-    when there was none to carry: a host that reads ``NOT_SENT`` there tells whoever wrote it."""
+    ``repeat``, ``already_closed`` or ``late``: the attendant wrote it before the conversation that is open
+    now, so it was carried nowhere. ``delivery`` is what became of the message it was carried in, ``None``
+    when there was none to carry: a host that reads ``NOT_SENT`` there, as every ``late`` one says, tells
+    whoever wrote it."""
 
     handled: bool
     kind: str = "none"
@@ -593,6 +621,14 @@ class RelayOptions:
     raise_errors: bool = False
     mark_reminder_after_sending: bool = False
     confirm_in_doubt: bool = False
+
+
+#: How far ahead of this clock an arrival may be. Further than that it is not a moment in seconds, or not
+#: of this clock, and comparing it would let everything through.
+_AHEAD_S = 300.0
+#: No notice takes longer than this to be taken by the channel or to fail. A conversation that is older and
+#: was never announced lost whoever was announcing it.
+_CALL_S = 60.0
 
 
 class HumanRelay:
@@ -646,6 +682,8 @@ class HumanRelay:
         if told is DeliveryState.NOT_SENT:
             await self.store.finish(tenant_id, row.id, status=UNREACHABLE)
             return StartOutcome(refused="agent_unreachable")
+        if row.status == ACTIVE:
+            row = await self._announced(row)
         if recent:
             await self._say(send, agent_id, "recent_header", lang, courtesy=True, recent=recent)
         key = "queued_client" if row.status == QUEUED else "opening_client"
@@ -661,7 +699,7 @@ class HumanRelay:
                 or await self.store.active_by_agent(tenant_id, sender_id) is not None
                 or await self.store.queued_by_client(tenant_id, sender_id) is not None)
 
-    async def relay(self, *, tenant_id: str, sender_id: str, text: str, send: Sender,
+    async def relay(self, *, tenant_id: str, sender_id: str, text: str, received_at: float, send: Sender,
                     on_finish: "Optional[Callable[[Handoff], Awaitable[Any]]]" = None,
                     assistant_name: "Optional[Callable[[], Awaitable[str]]]" = None,
                     language: "Optional[Callable[[], Awaitable[str]]]" = None,
@@ -669,6 +707,11 @@ class HumanRelay:
                     paused: "Optional[Callable[[], Awaitable[bool]]]" = None) -> RelayOutcome:
         """Carry one message, when ``sender_id`` is in a handoff. A false outcome says they are not, and the
         host runs its turn.
+
+        ``received_at`` is when the message ARRIVED, in seconds of this relay's clock: the host stamps it
+        when the channel hands the message over, before anything is made of it (a recording to a text, a
+        wait for a lock). What the attendant wrote before :attr:`Handoff.announced_at`, a command included,
+        is carried nowhere, and the outcome is ``late``.
 
         ``assistant_name``, ``language`` and ``paused`` are asked only when something has to be said.
         ``history(tenant_id, client_id, turns)`` reads the conversation before the handoff.
@@ -681,7 +724,13 @@ class HumanRelay:
         if _blank(tenant_id) or _blank(sender_id):
             return RelayOutcome(False)
         text = text or ""
+        arrived = _moment(received_at)
+        if arrived > self._now(None) + _AHEAD_S:
+            raise ValueError("a message arrives before it is relayed: received_at is in seconds of this clock")
         attending = await self.store.active_by_agent(tenant_id, sender_id)
+        if attending is not None and attending.client_id != attending.agent_id and (
+                attending.announced_at is None or arrived <= attending.announced_at):
+            return await self._late(attending, arrived, send, language)
         if attending is not None and self.commands.is_finish(text):
             closed = await self.finish(attending, send=send, on_finish=on_finish,
                                        assistant_name=assistant_name, paused=paused,
@@ -718,6 +767,25 @@ class HumanRelay:
         if attending is None:
             return RelayOutcome(False)
         return await self._from_attendant(attending, text, send, language)
+
+    async def _late(self, row: Handoff, arrived: float, send: Sender,
+                    language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
+        """What the attendant wrote before they were told whom they are with now. It says so to the host, and
+        to nobody else.
+
+        A conversation that was never announced although it is no longer new lost the process that was
+        calling the attendant. It is announced now, so that what they write next is carried."""
+        logger.info("event=relay_late_refused tenant_sha=%s", self._sha(row.tenant_id))
+        if (row.announced_at is None and row.active_since is not None and arrived > row.active_since + _CALL_S
+                and await self._say(send, row.agent_id, "promoted", await self.wording.language(language),
+                                    client=row.client_label) is not DeliveryState.NOT_SENT):
+            await self._announced(row)
+        return RelayOutcome(True, "late", DeliveryState.NOT_SENT)
+
+    async def _announced(self, row: Handoff) -> Handoff:
+        at = self._now(None)
+        await self.store.mark_announced(row.tenant_id, row.id, at=at)
+        return replace(row, announced_at=at)
 
     async def _from_attendant(self, row: Handoff, text: str, send: Sender,
                               language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
@@ -816,6 +884,7 @@ class HumanRelay:
                 await self._goodbye(send, row, "queue_expired_client", "queue_expired_client_paused", lang,
                                     name, await self._is_paused(paused, tenant_id))
                 return None
+            row = await self._announced(row)
             for direction, message in await self.store.messages(tenant_id, row.id):
                 if direction == CLIENT_IN:
                     await self._say(send, agent_id, "client_line", lang, client=row.client_label,
@@ -1000,13 +1069,16 @@ class HumanRelay:
         return False, None
 
     def _now(self, now: "Optional[float]") -> float:
-        t = self._clock() if now is None else now
-        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t):
-            raise ValueError("a moment is a finite number")
-        return t
+        return _moment(self._clock() if now is None else now)
 
     def _sha(self, value: Any) -> str:
         return digest_of(self._digest, value)
+
+
+def _moment(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("a moment is a finite number")
+    return value
 
 
 def _ttl(value: "Optional[float]") -> "Optional[float]":
