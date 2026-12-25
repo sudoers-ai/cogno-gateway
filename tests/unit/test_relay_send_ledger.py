@@ -342,6 +342,37 @@ async def test_what_the_team_answered_is_not_answered_again(redis, ledger):
     assert await ledger.due_conversations("acme", "whatsapp", now=redis.now + 999) == []
 
 
+@pytest.mark.parametrize("sooner", range(4))
+async def test_what_is_written_while_the_rest_is_forgotten_is_forgotten_or_due(redis, ledger, sooner):
+    await ledger.record_team_message(*WHERE, line="x", message_id="m1")
+    await ledger.hold(*WHERE, line="hi", now=redis.now)
+
+    async def contact():
+        for _ in range(sooner):
+            await asyncio.sleep(0)
+        await ledger.hold(*WHERE, line="and also", now=redis.now)
+    dropped, _ = await asyncio.gather(ledger.drop_held(*WHERE), contact())
+    assert dropped is True
+    kept = redis.values.get(ledger.held_key(*WHERE)) or []
+    due = await ledger.due_conversations("acme", "whatsapp", now=redis.now)
+    assert (kept, due) in ((["and also"], ["person-9"]), ([], []))
+    redis.now += 201
+    assert (await ledger.claim(*WHERE, now=redis.now)).lines == tuple(kept)
+
+
+async def test_every_step_is_one_call_to_the_store(redis, ledger):
+    """Between two calls somebody else writes, so what belongs together is one of them."""
+    for call in (lambda: ledger.classify(*WHERE, "a"), lambda: ledger.send_started(*WHERE),
+                 lambda: ledger.send_named(*WHERE, ["a", "b"]), lambda: ledger.send_unnamed(*WHERE),
+                 lambda: ledger.record_team_message(*WHERE, line="x"), lambda: ledger.team_lines(*WHERE),
+                 lambda: ledger.pause_state(*WHERE), lambda: ledger.hold(*WHERE, line="x", now=1.0),
+                 lambda: ledger.claim(*WHERE, now=1.0), lambda: ledger.drop_held(*WHERE),
+                 lambda: ledger.due_conversations("acme", "whatsapp", now=1.0)):
+        redis.calls.clear()
+        await call()
+        assert len(redis.calls) == 1
+
+
 async def test_a_store_that_is_down_says_so_every_time(redis, ledger, caplog):
     redis.down = True
     with caplog.at_level(logging.DEBUG):

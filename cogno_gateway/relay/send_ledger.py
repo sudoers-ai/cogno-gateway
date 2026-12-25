@@ -23,8 +23,13 @@ and the caller has to say what a doubt means: neither reading is safe for everyb
 whose message it was is read in one script too: with two sends to one conversation, the one that ends never
 clears the mark of the other, and an echo never falls between the two halves of an ending. Holding a message
 reads the pause and stores the line in one script, so there is no moment between the two. Taking the held
-lines back is one script too, so two sweepers never answer the same message twice. A recorded reply moves the
-pause and the line together, and a message the provider delivers again is stored once.
+lines back is one script too, so two sweepers never answer the same message twice, and so is forgetting them:
+what the contact writes at that moment is either forgotten with the rest or kept and still due. A recorded reply
+moves the pause and the line together, and a message the provider delivers again is stored once.
+
+**Which server.** The scripts are plain ``EVAL`` with ``SET … EX``: a Redis from 2.6.12 on, or a server that
+speaks the same commands. NOT a cluster: a script touches keys of more than one family, and a cluster puts them
+in different slots and refuses it, which every method here would report as a store that is down.
 
 **What rests in Redis.** The words of a team member and of a contact, for the times of
 :class:`LedgerSettings` and no longer, each line and each list cut to its limits. A log line has the
@@ -252,6 +257,7 @@ class SendLedger:
         self._record_script = _RECORD_TEAM.replace("$FAMILY", families.lines)
         self._hold_script = _HOLD.replace("$FAMILY", families.held)
         self._claim_script = _CLAIM.replace("$FAMILY", families.held)
+        self._drop_script = _DROP.replace("$FAMILY", families.held)
 
     # ── keys ─────────────────────────────────────────────────────────────────────────────────────
     def conversation(self, channel: str, conv: str) -> str:
@@ -436,12 +442,11 @@ class SendLedger:
             return None
 
     async def drop_held(self, tenant_id: str, channel: str, conv: str) -> bool:
-        """The team answered: forget what the contact was waiting an answer to. ``False`` when the store
-        did not answer, and the message may still be answered later."""
-        async def write() -> None:
-            await self._redis.delete(self.held_key(tenant_id, channel, conv))
-            await self._redis.zrem(self.due_key(tenant_id, channel), self.conversation(channel, conv))
-        return await self._write("drop_held", tenant_id, write)
+        """The team answered: forget what the contact was waiting an answer to, in one script. ``False`` when
+        the store did not answer, and the message may still be answered later."""
+        return await self._write("drop_held", tenant_id, lambda: self._redis.eval(
+            self._drop_script, 2, self.held_key(tenant_id, channel, conv), self.due_key(tenant_id, channel),
+            self.conversation(channel, conv)))
 
     # ── the store that does not answer ───────────────────────────────────────────────────────────
     async def _write(self, op: str, tenant_id: str, write: "Callable[[], Awaitable[Any]]") -> bool:
@@ -596,4 +601,13 @@ local lines = redis.call('LRANGE', KEYS[2], 0, -1)
 redis.call('DEL', KEYS[2])
 redis.call('ZREM', KEYS[3], ARGV[1])
 return lines
+"""
+
+#: KEYS: held lines, due index. ARGV: conversation. In one step, because a line held between the two would be
+#: kept and never due.
+_DROP = """
+-- $FAMILY:DROP
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+return 1
 """

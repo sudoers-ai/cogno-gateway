@@ -30,14 +30,6 @@ class FakeRedis:
         self._ask("exists", key)
         return int(key in self.values)
 
-    async def delete(self, key):
-        self._ask("delete", key)
-        self.values.pop(key, None)
-
-    async def zrem(self, key, member):
-        self._ask("zrem", key)
-        self.values.get(key, {}).pop(member, None)
-
     async def zrangebyscore(self, key, low, high):
         self._ask("zrangebyscore", key)
         found = sorted(self.values.get(key, {}).items(), key=lambda pair: (pair[1], pair[0]))
@@ -100,6 +92,11 @@ class FakeRedis:
             return []
         self.values.get(due, {}).pop(args[0], None)
         return [line.encode() for line in self.values.pop(held, [])]
+
+    def _drop(self, keys, args):
+        self.values.pop(keys[0], None)
+        self.values.get(keys[1], {}).pop(args[0], None)
+        return 1
 
 
 class FakeChannel:
