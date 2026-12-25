@@ -16,8 +16,8 @@ in a Redis the host injects:
 
 **A store that does not answer is an answer of its own.** Every reading has a third state
 (``UNKNOWN``, or ``None`` for a list): "not paused" and "nobody could tell" are different facts, and only
-the caller knows which mistake is worse for it. :func:`agent_may_answer` turns a state into the decision;
-by default a doubt keeps the agent silent.
+the caller knows which mistake is worse for it. :func:`agent_may_answer` turns a state into the decision,
+and the caller has to say what a doubt means: neither reading is safe for everybody.
 
 **What is atomic.** Holding a message reads the pause and stores the line in one script, so there is no
 moment between the two. Taking the held lines back is one script too, so two sweepers never answer the same
@@ -118,16 +118,21 @@ class WrapState(_Named):
     NO_STORE = "no_store"
 
 
-def agent_may_answer(state: "PauseState | HoldState", *, when_unknown: bool = False) -> bool:
+def agent_may_answer(state: "PauseState | HoldState", *, when_unknown: bool) -> bool:
     """May the agent talk in this conversation? Yes when no pause is live, no when one is.
 
-    When the store did not answer the agent stays silent. ``when_unknown=True`` lets it talk: a contact is
-    then never left without an answer by a store that is down, and the agent may talk over the person who
-    is answering."""
+    ``when_unknown`` is the answer for a store that did not say, and it has no default because each one has
+    a cost only the host can weigh. ``False``: the agent stays silent, and while the store is down it is
+    silent in EVERY conversation of every company, most of which nobody of the team is answering.
+    ``True``: every contact is still answered, and in the few conversations somebody of the team did take,
+    the agent may talk over them. Anything that is not the literal ``True`` or ``False`` raises
+    ``TypeError``."""
+    if when_unknown is not True and when_unknown is not False:
+        raise TypeError("when_unknown is True or False, and the host has to say which")
     if state is PauseState.CLEAR or state is HoldState.CLEAR:
         return True
     if state is PauseState.UNKNOWN or state is HoldState.UNKNOWN:
-        return when_unknown is True
+        return when_unknown
     return False
 
 

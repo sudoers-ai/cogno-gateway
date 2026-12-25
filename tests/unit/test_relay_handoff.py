@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import fields
 from types import SimpleNamespace
 
 import httpx
@@ -432,13 +433,14 @@ async def test_an_ending_is_announced_once():
     assert said == ["finished_agent", "finished_client", "promoted", "promoted_client"]
 
 
-async def test_two_endings_are_announced_twice_only_when_the_host_says_so():
-    rig = Rig(options=RelayOptions(announce_when_already_closed=True))
+async def test_a_second_ending_says_nothing_and_no_option_makes_it():
+    rig = Rig()
     row = (await rig.start()).handoff
     await rig.relay_of.finish(row, send=rig.send)
     rig.said()
-    assert await rig.relay_of.finish(row, send=rig.send)
-    assert rig.said() == [("Sable", "finished_agent|Cli"), ("cli", "finished_client|Bot")]
+    assert not await rig.relay_of.finish(row, send=rig.send) and rig.said() == []
+    assert [f.name for f in fields(RelayOptions)] == [
+        "raise_errors", "mark_reminder_after_sending", "confirm_in_doubt"]
 
 
 async def test_the_word_that_ends_what_already_ended_says_nothing():

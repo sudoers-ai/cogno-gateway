@@ -64,8 +64,7 @@ def test_a_token_cannot_be_guessed_nor_read_in_a_log():
     assert token_digest(one) == one[:8] + "…"
     assert token_digest("short") == "-" and token_digest("") == "-" and token_digest(None) == "-"
     assert token_digest("a b" * 20) == "-"
-    assert token_digest("short", any_shape=True) == "short…"
-    assert token_digest("short", any_shape=1) == "-"
+    assert token_digest("short") == "-"
     shown = repr(made(token=one))
     assert one not in shown and "list.pdf" not in shown and "bytes" not in shown
 

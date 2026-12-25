@@ -1,6 +1,7 @@
 """A message to somebody who did not just write: to whom, on which channel, and whether it went out."""
 
 import logging
+from dataclasses import fields
 from types import SimpleNamespace
 
 import httpx
@@ -111,9 +112,6 @@ async def test_an_address_with_no_provider_is_a_guess_only_when_the_host_says_so
     foreign = FakeRegistry(first=registered(first, tenant="other"))
     rig = Rig(registry=foreign, options=NotifierOptions(first_channel_when_unknown=True))
     assert (await rig.notifier.to_person("acme", Address("9"), "x")).reason == "other_company"
-    rig = Rig(registry=foreign, options=NotifierOptions(first_channel_when_unknown=True,
-                                                        any_channel_of_the_company=True))
-    assert await rig.notifier.to_person("acme", Address("9"), "x")
     rig = Rig(registry=FakeRegistry(), options=NotifierOptions(first_channel_when_unknown=True))
     assert (await rig.notifier.to_person("acme", Address("9"), "x")).reason == "no_channel"
 
@@ -125,11 +123,6 @@ async def test_the_channel_has_to_be_of_the_company_and_of_the_family():
         strict = Rig(registry=FakeRegistry(reg))
         outcome = await strict.notifier.to_person("acme", Address("9", "whatsapp"), "x")
         assert outcome.reason == reason and chat.sent == []
-        flag = Rig(registry=FakeRegistry(reg), options=NotifierOptions(any_channel_of_the_company=1))
-        assert (await flag.notifier.to_person("acme", Address("9", "whatsapp"), "x")).reason == reason
-    loose = Rig(registry=FakeRegistry(reg), options=NotifierOptions(any_channel_of_the_company=True))
-    assert await loose.notifier.to_person("acme", Address("9", "whatsapp"), "x")
-    assert len(chat.sent) == 1
 
 
 async def test_two_providers_of_one_family_are_one():
@@ -161,7 +154,7 @@ async def test_the_exact_channel_or_none():
     mine, other, theirs = FakeChannel(), FakeChannel(), FakeChannel()
     registry = FakeRegistry(registered(other), keys={"k1": registered(mine),
                                                      "k2": registered(theirs, tenant="other")})
-    for options in (NotifierOptions(), NotifierOptions(True, True, True, True, True)):
+    for options in (NotifierOptions(), NotifierOptions(True, True)):
         rig = Rig(registry=registry, options=options)
         assert await rig.notifier.to_room("acme", Address("room", "telegram", "k1"), "x")
         for key in ("k2", "gone"):
@@ -194,7 +187,10 @@ async def test_the_web_widget_has_nobody_to_push_to():
     address = Address("session", "web")
     outcome = await rig.notifier.to_person("acme", address, "x")
     assert (outcome.state, outcome.reason, rig.channel.sent) == (S.NOT_SENT, "no_push", [])
-    assert await Rig(name="web", pushless=frozenset()).notifier.to_person("acme", address, "x")
+    more = Rig(name="web", pushless=frozenset({"kiosk"})).notifier              # added to it, never instead
+    assert (await more.to_person("acme", address, "x")).reason == "no_push"
+    kiosk = Rig(name="kiosk", pushless=frozenset({"kiosk"})).notifier
+    assert (await kiosk.to_person("acme", Address("9", "kiosk"), "x")).reason == "no_push"
 
 
 def test_a_file_goes_only_where_the_provider_downloads_it():
@@ -221,11 +217,13 @@ async def test_a_failed_or_lost_send_is_never_a_delivery(answer, state, reason):
     assert len(rig.channel.sent) == 2 and rig.heard == []            # asked once each, and nothing counted
 
 
-async def test_an_unlisted_error_is_a_doubt_unless_the_host_says_otherwise():
+async def test_an_unlisted_error_is_a_doubt():
     answer = SendResult(ok=False, error="something new")
     assert (await Rig(answer).notifier.to_person("acme", ROOM, "x")).state is S.UNKNOWN
-    rig = Rig(answer, options=NotifierOptions(unlisted_is_refused=True))
-    assert (await rig.notifier.to_person("acme", ROOM, "x")).state is S.NOT_SENT
+
+
+def test_what_a_host_may_loosen_is_only_this():
+    assert [f.name for f in fields(NotifierOptions)] == ["first_channel_when_unknown", "tell_only_when_sent"]
 
 
 async def test_a_rehearsal_goes_nowhere_and_says_so(caplog):
@@ -252,13 +250,6 @@ async def test_not_knowing_whether_it_is_a_rehearsal_sends_nothing():
 async def test_a_file_needs_no_text():
     rig = Rig()
     assert await rig.notifier.to_room("acme", ROOM, "", media=[MediaRef(url="https://example.com/p")])
-
-
-async def test_an_empty_message_is_sent_only_when_the_host_says_so():
-    rig = Rig(options=NotifierOptions(send_without_text=1))
-    assert (await rig.notifier.to_room("acme", ROOM, "")).reason == "nothing_to_send"
-    rig = Rig(options=NotifierOptions(send_without_text=True))
-    assert await rig.notifier.to_room("acme", ROOM, "")
 
 
 # ── what the host hears ──────────────────────────────────────────────────────────────────────────

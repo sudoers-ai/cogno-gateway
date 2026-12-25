@@ -197,13 +197,10 @@ async def test_an_attempt_that_answers_a_state_is_read_by_it():
     assert (way.row, way.doubt, sender.tried) == (TG, "", ["t"])            # a rehearsal is no failure
 
 
-async def test_the_options_that_send_again_are_literal():
+async def test_the_option_that_sends_again_is_literal():
     for flag, tried in ((1, ["t"]), (True, ["t", "w"])):
         sender = Sender(t=None)
         await send(sender, silence_is_refusal=flag)
-        assert sender.tried == tried
-        sender = Sender(t=SendResult(ok=False, error="new"))
-        await send(sender, unlisted_is_refused=flag)
         assert sender.tried == tried
 
 

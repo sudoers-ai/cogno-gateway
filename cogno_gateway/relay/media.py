@@ -50,15 +50,14 @@ def new_token() -> str:
     return secrets.token_urlsafe(_TOKEN_BYTES)
 
 
-def token_digest(token: str, *, any_shape: bool = False) -> str:
+def token_digest(token: str) -> str:
     """What a log line may say of a token: its first 8 characters. Enough to match two lines of one
     request, and not enough to ask for the file.
 
     A text that does not have the shape of a token answers ``-``: it is whatever a stranger put in the
-    address. ``any_shape=True`` cuts any text the same way, so a short one is written whole and a stranger
-    chooses 8 characters of the log."""
+    address, and a stranger does not choose the characters of a log."""
     text = str(token or "")
-    if any_shape is not True and not _TOKEN.fullmatch(text):
+    if not _TOKEN.fullmatch(text):
         return "-"
     return f"{text[:8]}…"
 

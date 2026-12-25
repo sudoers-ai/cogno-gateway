@@ -584,15 +584,12 @@ class RelayOptions:
     ``raise_errors``: an exception of the sender, of the history or of ``on_finish`` leaves the method as it
     came. What was left to do is not done: a client not told that the conversation ended, a contact in line
     not called.
-    ``announce_when_already_closed``: an ending is announced by everybody who asks for it, not only by the
-    one that made it. Two askers say it twice, and call two contacts out of the line.
     ``mark_reminder_after_sending``: the reminder is marked when it went out. Two passes at once send two,
     and one whose answer was lost is sent again.
     ``confirm_in_doubt``: the attendant is told "sent" about a first message that may not have arrived, for
     a sender that answers nothing."""
 
     raise_errors: bool = False
-    announce_when_already_closed: bool = False
     mark_reminder_after_sending: bool = False
     confirm_in_doubt: bool = False
 
@@ -788,8 +785,7 @@ class HumanRelay:
         contact, and then the next in line is called, unless ``promote=False``. ``paused`` says that nobody
         answers after the attendant, and the contact is then promised nothing; that it could not be asked
         reads the same."""
-        if not await self.store.finish(row.tenant_id, row.id) and (
-                self.options.announce_when_already_closed is not True):
+        if not await self.store.finish(row.tenant_id, row.id):
             return FinishOutcome(False)
         if on_finish is not None:
             try:

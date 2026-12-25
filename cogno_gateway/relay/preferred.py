@@ -185,8 +185,7 @@ class PreferredChannel:
     async def send_by(self, way: Route, origin: Any, attempt: Attempt, *,
                       ok: "Callable[[Any], bool]" = bool, held: str = "", directory: Any = None,
                       tenant_id: str = "", only_contact_reports: bool = True,
-                      silence_is_refusal: bool = False,
-                      unlisted_is_refused: bool = False) -> "tuple[Route, Any]":
+                      silence_is_refusal: bool = False) -> "tuple[Route, Any]":
         """Send by ``way``; when that channel certainly delivered nothing, by ``origin``. Never both when
         either may have arrived: the route then names the channel in doubt (:attr:`Route.doubt`) and
         nothing else is tried.
@@ -201,13 +200,12 @@ class PreferredChannel:
         and then all the linked contacts of the person (``directory`` is read only in that last case), and
         :class:`ChannelInDoubt` is raised when none is on it any more.
 
-        Three options loosen what is a doubt, each one a way to send twice:
+        Two options loosen what is a doubt, each one a way to send twice:
 
         * ``only_contact_reports=False`` hands no report when there is only one contact to send to, so a
           lost answer there comes back with no doubt named;
         * ``silence_is_refusal=True`` reads an attempt that failed and reported nothing as one that never
-          reached a channel. It is safe only when ``attempt`` reports every call it makes;
-        * ``unlisted_is_refused=True`` is the one of ``may_have_arrived``."""
+          reached a channel. It is safe only when ``attempt`` reports every call it makes."""
         name = self.people.channel_name
         back = self._route(origin, name(origin))
 
@@ -218,8 +216,7 @@ class PreferredChannel:
                 return name(there.row) if state_of(done) is DeliveryState.UNKNOWN else ""
             if not report:
                 return "" if silence_is_refusal is True else name(there.row)
-            return (name(there.row) if any(may_have_arrived(a, unlisted_is_refused=unlisted_is_refused)
-                                           for a in report) else "")
+            return name(there.row) if any(may_have_arrived(a) for a in report) else ""
 
         if held:
             near = next((w for w in (way, back) if w.row is not None and name(w.row) == held), None)

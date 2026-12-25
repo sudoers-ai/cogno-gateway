@@ -57,19 +57,22 @@ def test_a_refusal_certainly_did_not_arrive(answer):
 
 
 @pytest.mark.parametrize("answer", DOUBT, ids=lambda a: f"{type(a).__name__} {getattr(a, 'error', '')}")
-def test_a_lost_answer_is_a_doubt_with_or_without_the_option(answer):
+def test_a_lost_answer_is_a_doubt(answer):
     assert may_have_arrived(answer) is True
-    assert may_have_arrived(answer, unlisted_is_refused=True) is True
     assert state_of(answer) is S.UNKNOWN
 
 
-def test_an_answer_nobody_listed_is_a_doubt_unless_the_host_says_otherwise():
+def test_an_answer_nobody_listed_is_a_doubt_and_no_option_says_otherwise():
     for answer in (refused("something new"), refused("1500 credits"), RuntimeError("something new")):
-        assert may_have_arrived(answer) is True
-        assert may_have_arrived(answer, unlisted_is_refused=1) is True         # the literal, or nothing
-        assert may_have_arrived(answer, unlisted_is_refused=True) is False
-        assert state_of(answer) is S.UNKNOWN
-        assert state_of(answer, unlisted_is_refused=True) is S.NOT_SENT
+        assert may_have_arrived(answer) is True and state_of(answer) is S.UNKNOWN
+        for read in (may_have_arrived, state_of):
+            with pytest.raises(TypeError):
+                read(answer, unlisted_is_refused=True)
+
+
+def test_a_text_that_says_both_is_a_doubt():
+    assert state_of(refused("ReadTimeout, then connection refused")) is S.UNKNOWN
+    assert state_of(refused("500 after ConnectError")) is S.UNKNOWN
 
 
 def test_an_answer_that_cannot_be_read_is_a_doubt():
@@ -87,10 +90,10 @@ def test_an_answer_that_cannot_be_read_is_a_doubt():
         message_ids = 7
         error = "400"
     assert may_have_arrived(NoText()) is True
-    assert may_have_arrived(Odd(), unlisted_is_refused=True) is True
+    assert may_have_arrived(Odd()) is True
     with pytest.raises(RuntimeError):
         Unreadable().ok
-    assert may_have_arrived(Unreadable(), unlisted_is_refused=True) is True
+    assert may_have_arrived(Unreadable()) is True
 
 
 def test_the_state_of_what_a_sender_answers():
@@ -110,7 +113,7 @@ def test_an_exception_is_never_a_delivery_whatever_it_carries():
 
 
 def test_an_answer_that_says_ok_may_have_arrived():
-    assert may_have_arrived(SendResult(ok=True, error="400"), unlisted_is_refused=True) is True
+    assert may_have_arrived(SendResult(ok=True, error="400")) is True
     assert SendOutcome(S.NOT_SENT).reached is False
 
 

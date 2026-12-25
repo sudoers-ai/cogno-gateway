@@ -214,13 +214,22 @@ async def test_the_lines_are_cut_counted_and_forgotten_one_by_one(redis, ledger)
 
 
 def test_what_an_unknown_state_decides():
-    assert agent_may_answer(PauseState.CLEAR) and agent_may_answer(HoldState.CLEAR)
+    assert all(agent_may_answer(state, when_unknown=said)
+               for state in (PauseState.CLEAR, HoldState.CLEAR) for said in (True, False))
     for state in (PauseState.PAUSED, HoldState.HELD):
-        assert agent_may_answer(state) is False and agent_may_answer(state, when_unknown=True) is False
+        assert not any(agent_may_answer(state, when_unknown=said) for said in (True, False))
     for state in (PauseState.UNKNOWN, HoldState.UNKNOWN):
-        assert agent_may_answer(state) is False
-        assert agent_may_answer(state, when_unknown=1) is False
+        assert agent_may_answer(state, when_unknown=False) is False
         assert agent_may_answer(state, when_unknown=True) is True
+
+
+def test_what_a_store_that_is_down_means_has_to_be_said():
+    for state in (*PauseState, *HoldState):
+        with pytest.raises(TypeError):
+            agent_may_answer(state)
+        for word in (1, 0, None, "", "false"):
+            with pytest.raises(TypeError):
+                agent_may_answer(state, when_unknown=word)
 
 
 def test_a_state_is_neither_yes_nor_no():

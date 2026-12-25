@@ -151,19 +151,11 @@ class NotifierOptions:
 
     ``first_channel_when_unknown``: an address with no provider goes out on the first channel of the
     company. With two channels that is a coin toss between two different people.
-    ``any_channel_of_the_company``: the channel the registry answers is used even when it is of another
-    family than the address, or names another company. Safe only when the registry checks both itself.
-    ``send_without_text``: a message with no text, no file and no clip is handed to the channel, which may
-    answer "ok" to it.
     ``tell_only_when_sent``: ``on_told`` does not hear of a message that MAY have arrived. The person may
-    then answer something the host does not know it said.
-    ``unlisted_is_refused``: the option of :func:`~cogno_gateway.relay.delivery.may_have_arrived`."""
+    then answer something the host does not know it said."""
 
     first_channel_when_unknown: bool = False
-    any_channel_of_the_company: bool = False
-    send_without_text: bool = False
     tell_only_when_sent: bool = False
-    unlisted_is_refused: bool = False
 
 
 def _refusal(reason: str) -> SendOutcome:
@@ -181,7 +173,8 @@ class Notifier:
     companies whose messages are recorded and never sent; ``None`` says there is none, and it has to be
     said. ``directory`` and ``address_of`` are what :meth:`alert` needs: the host's people, and where one of
     them is written to. ``family`` maps a provider to its adapter's family (``whatsapp_cloud`` and
-    ``whatsapp`` are one). ``pushless`` and ``media_channels`` are adapter names."""
+    ``whatsapp`` are one). ``pushless`` and ``media_channels`` are adapter names: the first are added to
+    :data:`PUSHLESS_CHANNELS`, and none is ever taken from it."""
 
     def __init__(self, registry: Any, *, is_rehearsal: "Optional[Callable[[str], bool]]",
                  directory: Any = None, address_of: "Optional[Callable[[Any], Address]]" = None,
@@ -191,7 +184,7 @@ class Notifier:
                  on_told: "Optional[Callable[[str, str, str], Awaitable[Any]]]" = None,
                  keep_note: "Optional[Callable[[str, str, str, str], Awaitable[Any]]]" = None,
                  family: Callable[[str], str] = _plain_family, digest: Optional[Digest] = None,
-                 pushless: "frozenset[str]" = PUSHLESS_CHANNELS,
+                 pushless: "frozenset[str]" = frozenset(),
                  media_channels: "frozenset[str]" = MEDIA_CHANNELS,
                  options: NotifierOptions = NotifierOptions()) -> None:
         self._registry = registry
@@ -205,7 +198,7 @@ class Notifier:
         self._keep_note = keep_note
         self._family = family
         self._digest = digest
-        self._pushless = pushless
+        self._pushless = PUSHLESS_CHANNELS | pushless
         self._media_channels = media_channels
         self._options = options
 
@@ -304,7 +297,7 @@ class Notifier:
             return self._refused(tenant_id, "", _refusal("no_recipient"))
         if audio and text:
             return self._refused(tenant_id, to, _refusal("audio_takes_no_text"))
-        if not (text or media or audio or poll) and self._options.send_without_text is not True:
+        if not (text or media or audio or poll):
             return self._refused(tenant_id, to, _refusal("nothing_to_send"))
         kind = "poll" if poll else "audio" if audio else "media" if media else "text"
 
@@ -340,7 +333,7 @@ class Notifier:
             answer = await reg.channel.send(to, message)
         except Exception as exc:  # noqa: BLE001 — what became of the message is read off the exception
             answer = failure = exc
-        state = state_of(answer, unlisted_is_refused=self._options.unlisted_is_refused)
+        state = state_of(answer)
         if state is not DeliveryState.SENT:
             reason = "refused" if state is DeliveryState.NOT_SENT else "in_doubt"
             outcome = self._refused(tenant_id, to, SendOutcome(state, reason, True, answer), failure)
@@ -403,7 +396,6 @@ class Notifier:
     def _find(self, tenant_id: str, address: Address) -> "tuple[Any, str]":
         if self._registry is None or not tenant_id:
             return None, "no_channel"
-        loose = self._options.any_channel_of_the_company is True
         if address.channel_key:
             # The exact channel, or none. Another number of the same company is not this room's.
             get = getattr(self._registry, "get", None)
@@ -418,7 +410,7 @@ class Notifier:
                 reg = self._registry.for_tenant(tenant_id)
             else:
                 reg = find(tenant_id, address.provider)
-            if reg is not None and not loose:
+            if reg is not None:
                 if getattr(reg, "tenant_id", None) != tenant_id:
                     return None, "other_company"
                 lives = str(getattr(reg.channel, "name", "") or getattr(reg, "provider", "") or "")
@@ -426,7 +418,7 @@ class Notifier:
                     return None, "other_family"
         elif self._options.first_channel_when_unknown is True:
             reg = self._registry.for_tenant(tenant_id)
-            if reg is not None and not loose and getattr(reg, "tenant_id", None) != tenant_id:
+            if reg is not None and getattr(reg, "tenant_id", None) != tenant_id:
                 return None, "other_company"
         else:
             return None, "no_provider"
