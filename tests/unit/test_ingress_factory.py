@@ -1,0 +1,423 @@
+"""From a stored row to a live channel: what authenticates each one, and what is never built."""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+from functools import partial
+
+import pytest
+
+from cogno_gateway import (
+    ChunkPacing,
+    EvolutionChannel,
+    GatewayError,
+    TelegramChannel,
+    WebChannel,
+    WhatsAppCloudChannel,
+)
+from cogno_gateway.ingress.factory import (
+    KNOWN_PROVIDERS,
+    ChannelChangeRef,
+    UnreadableCredentials,
+    build_channel,
+    build_registry,
+    register_row,
+    sync_channel,
+)
+from cogno_gateway.ingress.registry import ChannelRegistry
+from cogno_gateway.ingress.stored import InMemoryChannelConfigStore, StoredChannelConfig
+from cogno_gateway.outbound_address import OutboundGuard
+
+LOG = "cogno_gateway.ingress.factory"
+SECRET = "s3cr3t-lock"
+BODY = b'{"any": "body"}'
+API = "https://evo.example.com"
+
+
+class Guard:
+    """Stands for the host's ``guarded_channel_class``: records what it was asked to hold."""
+
+    def __init__(self):
+        self.asked = []
+
+    def __call__(self, cls, *, public_only, tenant_id):
+        self.asked.append((cls.__name__, public_only, tenant_id))
+        return cls
+
+
+def row(provider="telegram", creds=None, *, tenant="fern", key="door-1", enabled=True, **fields):
+    blob = creds if isinstance(creds, (str, bytes)) else json.dumps(
+        {"token": "bot-token", "base_url": API, "instance": "one", "secret": SECRET, **fields}
+        if creds is None else creds)
+    return StoredChannelConfig(tenant, provider, blob, key, enabled)
+
+
+def build(cfg, **options):
+    return build_channel(cfg, **{"guarded_class": Guard(), "digest": lambda tenant: "sha-" + tenant[:1],
+                                 **options})
+
+
+def lines(caplog):
+    """What this module logged: an adapter writes a line of its own when it has no secret."""
+    return [r.getMessage() for r in caplog.records if r.name == LOG]
+
+
+def signed(body, secret=SECRET):
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def headers(body=BODY, secret=SECRET):
+    """What a correct caller of ANY of the channels would send."""
+    return {"apikey": secret, "x-telegram-bot-api-secret-token": secret, "x-webchat-secret": secret,
+            "x-hub-signature-256": signed(body, secret)}
+
+
+# ── which adapter, and what its check is worth ──
+ADAPTERS = {
+    "telegram": (TelegramChannel, "the caller"),
+    "whatsapp_evo": (EvolutionChannel, "the caller"),
+    "whatsapp": (EvolutionChannel, "the caller"),
+    "evolution": (EvolutionChannel, "the caller"),
+    "whatsapp_cloud": (WhatsAppCloudChannel, "the caller and the body"),
+    "cloud": (WhatsAppCloudChannel, "the caller and the body"),
+    "meta": (WhatsAppCloudChannel, "the caller and the body"),
+    "web": (WebChannel, "the caller"),
+}
+
+
+def test_every_accepted_provider_is_in_the_table():
+    assert set(ADAPTERS) == KNOWN_PROVIDERS
+
+
+@pytest.mark.parametrize("provider", sorted(ADAPTERS))
+def test_the_adapter_of_a_provider_and_what_it_authenticates(provider):
+    adapter, proves = ADAPTERS[provider]
+    channel = build(row(provider.upper()))
+    assert type(channel) is adapter
+    assert channel.verify(headers=headers(), body=BODY) is True
+    assert channel.verify(headers=headers(secret="wrong"), body=BODY) is False
+    other_body_passes = channel.verify(headers=headers(), body=b"another body")
+    assert other_body_passes is (proves == "the caller")
+
+
+SAYS = {
+    "telegram": lambda who: {"message": {"message_id": 1, "chat": {"id": who, "type": "private"}, "text": "hi"}},
+    "whatsapp_evo": lambda who: {"event": "messages.upsert", "data": {
+        "key": {"remoteJid": who, "id": "m1", "fromMe": False}, "message": {"conversation": "hi"},
+        "messageType": "conversation"}},
+    "whatsapp_cloud": lambda who: {"entry": [{"changes": [{"value": {"messages": [
+        {"from": who, "id": "m1", "type": "text", "text": {"body": "hi"}}]}}]}]},
+    "web": lambda who: {"session_id": who, "message": "hi", "message_id": "m1"},
+}
+
+
+@pytest.mark.parametrize("provider", sorted(SAYS))
+def test_a_verified_delivery_still_names_its_own_sender(provider):
+    """The secret authenticates the delivery. Who wrote it is a field of the body."""
+    channel = build(row(provider))
+    assert channel.verify(headers=headers(), body=BODY)
+    assert channel.parse_inbound(SAYS[provider]("447700900123")).sender == "447700900123"
+
+
+@pytest.mark.parametrize("provider", ["signal", "", None, "whatsapp evo", "x\nevent=y"])
+def test_an_unknown_provider_builds_nothing(provider, caplog):
+    with caplog.at_level(logging.WARNING, LOG):
+        assert build(row(provider)) is None
+    name = "signal" if provider == "signal" else "-"
+    assert lines(caplog) == [f"event=channel_unknown_provider provider={name} tenant_sha=sha-f"]
+
+
+# ── a channel with no secret ──
+@pytest.mark.parametrize("secret", ["", "  ", None])
+@pytest.mark.parametrize("provider", sorted(ADAPTERS))
+def test_a_channel_with_no_secret_rejects_every_delivery(provider, secret, caplog):
+    with caplog.at_level(logging.WARNING, LOG):
+        channel = build(row(provider, secret=secret))
+    assert lines(caplog) == [
+        f"event=channel_secret_missing provider={provider} tenant_sha=sha-f"]
+    for sent in ({}, headers(secret=""), headers(secret="  "), headers(), headers(secret="None")):
+        assert channel.verify(headers=sent, body=BODY) is False
+
+
+def test_only_the_providers_named_may_run_without_one(caplog):
+    allowed = {"allow_unverified": ("WEB",)}
+    with caplog.at_level(logging.WARNING, LOG):
+        assert build(row("web", secret=""), **allowed).verify(headers={}, body=BODY) is True
+        assert lines(caplog) == []
+        for other in ("telegram", "whatsapp_evo", "whatsapp_cloud"):
+            assert build(row(other, secret=""), **allowed).verify(headers={}, body=BODY) is False
+    # a secret that IS configured is still checked
+    assert build(row("web"), **allowed).verify(headers={}, body=BODY) is False
+    assert build(row("web", secret=" "), **allowed).verify(headers={}, body=BODY) is False
+
+
+def test_one_name_is_not_a_collection_of_them():
+    with pytest.raises(TypeError):
+        build(row("web"), allow_unverified="telegram web")
+
+
+# ── credentials ──
+@pytest.mark.parametrize("blob", ["{", "null", "[]", '"text"', "7", "not json", b"\xff", "[" * 100_000,
+                                  '{"n": ' + "9" * 5000 + "}"],
+                         ids=["cut", "null", "list", "text", "number", "words", "bytes", "deep", "huge number"])
+def test_credentials_that_cannot_be_read_are_an_error(blob):
+    with pytest.raises(UnreadableCredentials) as said:
+        build(row(creds=blob))
+    assert isinstance(said.value, GatewayError) and said.value.__cause__ is None
+    channel = build(row("web", blob), unreadable_as_empty=True, allow_unverified=("web",))
+    assert channel.verify(headers={}, body=BODY) is True
+    for almost in (1, "true", None):
+        with pytest.raises(UnreadableCredentials):
+            build(row(creds=blob), unreadable_as_empty=almost)
+
+
+def test_the_option_does_not_touch_credentials_that_can_be_read():
+    channel = build(row(), unreadable_as_empty=True)
+    assert (channel._cfg.token, channel._cfg.secret) == ("bot-token", SECRET)
+    assert build(row("web", secret=None), unreadable_as_empty=True).verify(headers=headers(), body=BODY) is False
+    assert build(row(instance=77), unreadable_as_empty=True)._cfg.instance == 77
+
+
+@pytest.mark.parametrize("name", ["token", "base_url", "instance", "secret"])
+@pytest.mark.parametrize("value", [123456789, True, 0, ["x"], {"x": 1}], ids=str)
+def test_a_credential_that_is_not_text_is_an_error_and_is_not_quoted(name, value):
+    with pytest.raises(UnreadableCredentials) as said:
+        build(row(**{name: value}))
+    assert name in str(said.value) and "123456789" not in str(said.value)
+
+
+def test_what_the_adapter_is_handed():
+    channel = build(row("whatsapp_cloud", verify_token="v", graph_version="", other="x"))
+    config = channel._cfg
+    assert (config.token, config.base_url, config.instance, config.secret) == ("bot-token", API, "one", SECRET)
+    assert config.extra == {"verify_token": "v"} and config.require_secret is True
+    assert build(row("cloud", graph_version="v9"))._cfg.extra == {"graph_version": "v9"}
+    assert build(row(instance=None))._cfg.instance == ""
+    assert config.chunk_pacing == ChunkPacing() and config.accept_groups is False
+    paced = ChunkPacing(enabled=True)
+    assert build(row(), chunk_pacing=paced)._cfg.chunk_pacing is paced
+    assert build(row("telegram", {"token": "t"}))._cfg.instance == ""
+
+
+@pytest.mark.parametrize("blob", ["", None], ids=["blank", "none"])
+def test_a_row_never_filled_in_is_a_channel_with_no_secret(blob):
+    cfg = StoredChannelConfig("fern", "web", blob, "door-1")
+    assert build(cfg).verify(headers=headers(), body=BODY) is False
+    assert build(cfg, allow_unverified=("web",)).verify(headers={}, body=BODY) is True
+
+
+def test_an_adapter_that_does_not_build_is_left_out_with_its_class_only(caplog):
+    def broken(cls, **_):
+        raise RuntimeError("https://evo.example.com/bot-token")
+
+    with caplog.at_level(logging.WARNING, LOG):
+        assert build(row("evolution"), guarded_class=broken) is None
+    assert lines(caplog) == [
+        "event=channel_build_failed provider=evolution tenant_sha=sha-f error=RuntimeError"]
+
+
+# ── an address somebody typed ──
+@pytest.mark.parametrize("mark,strict,trusting", [
+    ({}, True, False), ({"public_only": True}, True, True), ({"public_only": False}, False, False),
+    ({"public_only": "true"}, True, False), ({"public_only": None}, True, False), ({"public_only": 0}, True, False),
+], ids=["none", "true", "false", "text", "null", "zero"])
+def test_an_address_is_held_to_the_public_rule_unless_the_host_vouched_for_it(mark, strict, trusting):
+    for options, public_only in (({}, strict), ({"trust_unmarked_address": True}, trusting),
+                                 ({"trust_unmarked_address": 1}, strict)):
+        guard = Guard()
+        assert build(row("evolution", **mark), guarded_class=guard, **options) is not None
+        assert guard.asked == ([("EvolutionChannel", True, "fern")] if public_only else [])
+        guard = Guard()
+        assert build(row("meta", **mark), guarded_class=guard, **options) is not None
+        assert guard.asked == [("WhatsAppCloudChannel", public_only, "fern")]
+
+
+def test_without_a_guard_a_typed_address_is_not_called(caplog):
+    with caplog.at_level(logging.WARNING, LOG):
+        assert build(row("evolution"), guarded_class=None) is None
+        assert build(row("meta"), guarded_class=None) is None
+        assert build(row("meta", public_only=False), guarded_class=None) is None
+    assert [line.split()[-1] for line in lines(caplog)] == ["error=UnguardedAddress"] * 3
+    assert API not in caplog.text
+    assert build(row("evolution", public_only=False), guarded_class=None) is not None
+    assert build(row("meta", base_url=""), guarded_class=None) is not None      # Meta's own address
+
+
+async def test_the_librarys_own_guard_fits(monkeypatch):
+    async def resolver(host, port):
+        return ["10.0.0.7"]
+
+    guard = OutboundGuard(own_urls=(), resolver=resolver)
+    channel = build(row("evolution"), guarded_class=lambda cls, *, public_only, tenant_id:
+                    guard.guarded_channel_class(cls, public_only=public_only))
+    with pytest.raises(GatewayError, match="destination_not_public"):
+        await channel.fetch_media(None)
+
+
+# ── groups ──
+def test_each_group_switch_is_its_own_and_literal(caplog):
+    def takes(provider, **options):
+        return build(row(provider, bot_username="fern_bot"), **options)._cfg.accept_groups
+
+    assert takes("telegram", telegram_groups=True) and takes("whatsapp", whatsapp_groups=True)
+    assert not takes("telegram", whatsapp_groups=True) and not takes("whatsapp", telegram_groups=True)
+    for almost in (1, "true", None):
+        assert not takes("telegram", telegram_groups=almost) and not takes("whatsapp", whatsapp_groups=almost)
+    assert build(row(bot_username="fern_bot"), telegram_groups=True)._cfg.bot_username == "fern_bot"
+    with caplog.at_level(logging.WARNING, LOG):
+        assert build(row(bot_username=None), telegram_groups=True)._cfg.bot_username == ""
+    assert lines(caplog) == ["event=group_bot_handle_missing tenant_sha=sha-f"]
+
+
+# ── the registry of a process ──
+live = partial(build, allow_unverified=())
+
+
+async def stored(*rows):
+    store = InMemoryChannelConfigStore()
+    for one in rows:
+        await store.upsert(one)
+    return store
+
+
+async def test_one_bad_row_never_stops_the_others(caplog):
+    store = await stored(row(creds="{", key="a"), row("signal", key="b"), row("web", key=""),
+                         row("web", tenant=" ", key="d"), row(tenant="moss", key="e"),
+                         row("web", tenant="moss", key="f", enabled=False))
+    with caplog.at_level(logging.WARNING, LOG):
+        registry = await build_registry(store, build=live, digest=lambda tenant: "sha")
+    assert registry.keys() == ["e"] and registry.get("e").tenant_id == "moss"
+    assert lines(caplog) == [
+        "event=channel_row_skipped provider=telegram tenant_sha=sha error=UnreadableCredentials",
+        "event=channel_unknown_provider provider=signal tenant_sha=sha-f",
+        "event=channel_row_skipped provider=web tenant_sha=sha error=ValueError"]
+
+
+async def test_a_store_that_returns_a_disabled_row_does_not_open_it():
+    class Store(InMemoryChannelConfigStore):
+        async def list_all_enabled(self):
+            return [row(enabled=False)]
+
+    assert (await build_registry(Store(), build=live)).keys() == []
+
+
+async def test_a_key_two_tenants_claim_stays_with_the_first(caplog):
+    store = InMemoryChannelConfigStore(allow_shared_keys=True)
+    await store.upsert(row(tenant="fern", key="shared-door"))
+    await store.upsert(row(tenant="moss", key="shared-door"))
+    with caplog.at_level(logging.WARNING, LOG):
+        registry = await build_registry(store, build=live)
+    assert registry.get("shared-door").tenant_id == "fern"
+    assert "error=WebhookKeyCollision" in caplog.text and "shared-door" not in caplog.text
+
+
+def test_the_hosts_layer_goes_around_every_channel_or_the_channel_is_left_out(caplog):
+    registry, layered = ChannelRegistry(), WebChannel()
+    seen = []
+    assert register_row(registry, row(), build=live, wrap=lambda c, t: seen.append((type(c), t)) or layered)
+    assert registry.get("door-1").channel is layered and seen == [(TelegramChannel, "fern")]
+    assert registry.get("door-1").provider == "telegram"
+
+    for nothing in (row("signal", key="door-2"), row(key=""), row(key=" ")):
+        assert register_row(registry, nothing, build=live) is False
+
+    def broken(channel, tenant_id):
+        raise OSError("private")
+
+    with caplog.at_level(logging.WARNING, LOG):
+        for wrap in (broken, lambda c, t: None):
+            assert register_row(registry, row(key="door-2"), build=live, wrap=wrap) is False
+    assert registry.keys() == ["door-1"] and "private" not in caplog.text
+
+
+async def test_a_change_is_live_at_once():
+    registry = ChannelRegistry()
+    store = await stored(row(key="old"), row("web", key="web-door"), row(tenant="moss", key="moss-door"))
+    sync = partial(sync_channel, registry, store, build=live)
+    assert await sync("fern", "Telegram") and await sync("fern", "web") and await sync("moss", "telegram")
+    await store.upsert(row(key="new"))                                    # re-keyed
+    assert await sync("fern", "telegram") is True
+    assert registry.get("old") is None and registry.get("new").tenant_id == "fern"
+    await store.upsert(row(key="new", enabled=False))                     # disabled
+    assert await sync("fern", "telegram") is False
+    assert registry.get("new") is None
+    assert sorted(registry.keys()) == ["moss-door", "web-door"]           # nobody else's was touched
+
+
+async def test_a_migration_keeps_both_channels_of_the_family():
+    registry = ChannelRegistry()
+    store = await stored(row("whatsapp_evo", key="evo"), row("whatsapp_cloud", key="cloud"),
+                         row("telegram", key="tg"))
+    assert await sync_channel(registry, store, "fern", "meta", build=live) is True
+    assert registry.keys() == ["evo", "cloud"]
+    await store.upsert(row("whatsapp_cloud", "{", key="cloud"))              # one that cannot be built
+    assert await sync_channel(registry, store, "fern", "whatsapp_evo", build=live) is True
+    assert registry.keys() == ["evo"]
+    await store.upsert(row("whatsapp_cloud", key="cloud", enabled=False))
+    assert await sync_channel(registry, store, "fern", "whatsapp_evo", build=live) is True
+    assert registry.keys() == ["evo"]
+
+
+async def test_a_sync_never_opens_the_row_of_another_tenant():
+    class Careless(InMemoryChannelConfigStore):
+        async def list_channels(self, tenant_id):
+            return [row(tenant="moss", key="moss-door"), row(tenant="fern", key="fern-door")]
+
+    registry = ChannelRegistry()
+    assert await sync_channel(registry, Careless(), "fern", "telegram", build=live) is True
+    assert registry.keys() == ["fern-door"]
+
+
+async def test_an_old_key_closes_even_if_the_store_does_not_answer():
+    class Down(InMemoryChannelConfigStore):
+        async def list_channels(self, tenant_id):
+            raise ConnectionError
+
+    registry = await build_registry(await stored(row(key="old")), build=live)
+    with pytest.raises(ConnectionError):
+        await sync_channel(registry, Down(), "fern", "telegram", build=live)
+    assert registry.get("old") is None and not registry.syncing.locked()
+
+
+async def test_an_old_key_closes_while_another_sync_is_still_reading():
+    registry = await build_registry(await stored(row(key="old")), build=live)
+    async with registry.syncing:
+        waiting = asyncio.ensure_future(sync_channel(registry, await stored(), "fern", "telegram", build=live))
+        await asyncio.sleep(0)
+        assert registry.get("old") is None
+    assert await waiting is False
+
+
+async def test_an_older_reading_is_never_registered_over_a_newer_one():
+    class Slow(InMemoryChannelConfigStore):
+        waits = [0.02, 0]
+
+        async def list_channels(self, tenant_id):
+            rows = await super().list_channels(tenant_id)
+            await asyncio.sleep(self.waits.pop(0))
+            return rows
+
+    registry, store = ChannelRegistry(), Slow()
+    await store.upsert(row(key="old"))
+    first = asyncio.ensure_future(sync_channel(registry, store, "fern", "telegram", build=live))
+    await asyncio.sleep(0.005)
+    await store.upsert(row(key="new"))
+    assert await sync_channel(registry, store, "fern", "telegram", build=live) is True
+    await first
+    assert registry.keys() == ["new"]
+
+
+async def test_the_reference_handed_out_before_the_registry():
+    ref = ChannelChangeRef()
+    assert await ref("fern", "telegram") is False
+    asked = []
+
+    async def sync(tenant_id, provider):
+        asked.append((tenant_id, provider))
+        return 1
+
+    ref.inner = sync
+    assert await ref("fern", "telegram") is True and asked == [("fern", "telegram")]
+    assert ChannelChangeRef.inner is None
