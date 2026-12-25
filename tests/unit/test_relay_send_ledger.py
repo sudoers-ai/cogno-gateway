@@ -4,6 +4,7 @@ import asyncio
 import copy
 import hashlib
 import logging
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -142,6 +143,59 @@ async def test_a_failed_send_is_out_of_the_count(redis, ledger):
     await ledger.send_named(*WHERE, ["a"])
     redis.now += 11                                         # the mark of the failure is over
     assert await ledger.classify(*WHERE, "x") == OWN_FROM_TEAM
+
+
+async def test_of_sends_that_overlap_none_is_ever_taken_for_the_teams(redis, ledger):
+    """An echo that arrives at any moment of its send: before the answer, at the ending, after it."""
+    chance, seen, ids = random.Random(11), [], iter(range(10 ** 6))
+
+    async def pause(top):
+        for _ in range(chance.randrange(top)):
+            await asyncio.sleep(0)
+
+    async def echo(mid):
+        for _ in range(4):                                  # the provider says it again and again
+            await pause(9)
+            seen.append(await ledger.classify(*WHERE, mid))
+
+    class Echoing(FakeChannel):
+        async def send(self, recipient, message):
+            mid = f"m{next(ids)}"
+            echoes.append(asyncio.ensure_future(echo(mid)))
+            await pause(12)
+            return SendResult(ok=True, message_ids=[mid])
+
+    async def one():
+        await pause(15)
+        await channel.send("person-9", text())
+    echoes = []
+    channel = SendLedgerChannel(Echoing("whatsapp"), ledger=ledger, tenant_id="acme")
+    for _ in range(60):
+        await asyncio.gather(*(one() for _ in range(3)))
+    await asyncio.gather(*echoes)
+    assert len(seen) == 60 * 3 * 4 and set(seen) == {OWN_FROM_HOST, OWN_UNCERTAIN}
+    assert await ledger.classify(*WHERE, "somebody else's") == OWN_FROM_TEAM            # and the count is over
+    assert ledger.sending_key(*WHERE) not in redis.values
+
+
+async def test_a_send_that_was_not_counted_takes_nothing_from_the_one_that_was(redis, ledger):
+    class Second(FakeChannel):
+        async def send(self, recipient, message):
+            if message.text == "first":
+                redis.down = False                          # it began while the store was down
+                await ledger.send_started(*WHERE)           # and another one begins
+            return await super().send(recipient, message)
+    for answer in (SendResult(ok=True, message_ids=["a"]), RuntimeError("boom"), SendResult(ok=False)):
+        redis.down = True
+        channel = SendLedgerChannel(Second("whatsapp", answer), ledger=ledger, tenant_id="acme")
+        try:
+            await channel.send("person-9", text("first"))
+        except RuntimeError:
+            pass
+        redis.values.pop(ledger.failed_key(*WHERE), None)
+        assert await ledger.classify(*WHERE, "echo of the other") == OWN_UNCERTAIN
+        await ledger.send_named(*WHERE, ["b"])
+        assert await ledger.classify(*WHERE, "x") == OWN_FROM_TEAM
 
 
 async def test_an_end_with_no_start_does_not_hide_the_next_send(ledger):

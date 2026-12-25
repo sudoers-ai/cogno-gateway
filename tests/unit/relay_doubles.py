@@ -30,20 +30,6 @@ class FakeRedis:
         self._ask("exists", key)
         return int(key in self.values)
 
-    async def get(self, key):
-        self._ask("get", key)
-        value = self.values.get(key)
-        return None if value is None else str(value).encode()
-
-    async def set(self, key, value, ex=None):
-        self._ask("set", key)
-        self.values[key], self.ends[key] = value, self.now + ex
-
-    async def decr(self, key):
-        self._ask("decr", key)
-        self.values[key] = int(self.values.get(key, 0)) - 1
-        return self.values[key]
-
     async def delete(self, key):
         self._ask("delete", key)
         self.values.pop(key, None)
@@ -67,6 +53,20 @@ class FakeRedis:
         self.values[keys[0]] = int(self.values.get(keys[0], 0)) + 1
         self.ends[keys[0]] = self.now + int(args[0])
         return 1
+
+    def _end(self, keys, args):
+        for key, lasts in [(keys[1], int(args[1])), *((key, int(args[2])) for key in keys[2:])]:
+            if lasts > 0:
+                self.values[key], self.ends[key] = "1", self.now + lasts
+        if args[0] == "1" and keys[0] in self.values:
+            self.values[keys[0]] = int(self.values[keys[0]]) - 1
+            if self.values[keys[0]] <= 0:
+                del self.values[keys[0]]
+        return 1
+
+    def _whose(self, keys, args):
+        sending = int(self.values.get(keys[1], 0)) > 0 or keys[2] in self.values
+        return [int(keys[0] in self.values), int(sending)]
 
     def _record(self, keys, args):
         pause, lines = keys

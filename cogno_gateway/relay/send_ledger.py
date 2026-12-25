@@ -19,7 +19,9 @@ in a Redis the host injects:
 the caller knows which mistake is worse for it. :func:`agent_may_answer` turns a state into the decision,
 and the caller has to say what a doubt means: neither reading is safe for everybody.
 
-**What is atomic.** Holding a message reads the pause and stores the line in one script, so there is no
+**What is atomic.** The end of a send records its ids and takes it out of the count in one script, and
+whose message it was is read in one script too: with two sends to one conversation, the one that ends never
+clears the mark of the other, and an echo never falls between the two halves of an ending. Holding a message reads the pause and stores the line in one script, so there is no
 moment between the two. Taking the held lines back is one script too, so two sweepers never answer the same
 message twice. A recorded reply moves the pause and the line together, and a message the provider delivers
 again is stored once.
@@ -244,6 +246,8 @@ class SendLedger:
         # Each script names its family in a comment, so a line of the server's own slow log, or a test
         # double, can tell which one ran. The name is a checked word (LedgerFamilies), never free text.
         self._mark_script = _MARK_SENDING.replace("$FAMILY", families.sent)
+        self._end_script = _END_SEND.replace("$FAMILY", families.sent)
+        self._whose_script = _WHOSE.replace("$FAMILY", families.sent)
         self._record_script = _RECORD_TEAM.replace("$FAMILY", families.lines)
         self._hold_script = _HOLD.replace("$FAMILY", families.held)
         self._claim_script = _CLAIM.replace("$FAMILY", families.held)
@@ -299,46 +303,39 @@ class SendLedger:
         keys = (self.sent_id_key(tenant_id, channel, message_id),
                 self.sending_key(tenant_id, channel, conv), self.failed_key(tenant_id, channel, conv))
         try:
-            recorded = bool(message_id) and bool(await self._redis.exists(keys[0]))
-            # A counter, not a flag: two sends to one conversation overlap, and the first to end must not
-            # clear the mark of the one still posting.
-            sending = (int(await self._redis.get(keys[1]) or 0) > 0
-                       or bool(await self._redis.exists(keys[2])))
+            recorded, sending = await self._redis.eval(self._whose_script, 3, *keys)
+            return classify_own(id_recorded=bool(message_id) and int(recorded) > 0,
+                                sending_active=int(sending) > 0)
         except Exception as exc:  # noqa: BLE001 — a store that is down pauses nobody
             self._failed("classify", tenant_id, type(exc).__name__)
             return OWN_UNCERTAIN
-        return classify_own(id_recorded=recorded, sending_active=sending)
 
     async def send_started(self, tenant_id: str, channel: str, conv: str) -> bool:
         """Count one send in flight. The count and its time to live are one script: a crash between the two
-        would leave a count that never expires, and a conversation uncertain for good."""
+        would leave a count that never expires, and a conversation uncertain for good. ``False`` when it was
+        not counted, or nobody knows, and then its end is told so (``counted``)."""
         return await self._write("mark", tenant_id, lambda: self._redis.eval(
             self._mark_script, 1, self.sending_key(tenant_id, channel, conv),
             str(self.settings.sending_s)))
 
-    async def send_named(self, tenant_id: str, channel: str, conv: str, ids: "list[str]") -> bool:
-        """The provider named the message: remember its ids, and one send less is in flight."""
-        async def write() -> None:
-            for mid in ids:
-                if mid:
-                    await self._redis.set(self.sent_id_key(tenant_id, channel, mid), "1",
-                                          ex=self.settings.sent_id_s)
-            await self._one_less(tenant_id, channel, conv)
-        return await self._write("record", tenant_id, write)
+    async def send_named(self, tenant_id: str, channel: str, conv: str, ids: "list[str]", *,
+                         counted: bool = True) -> bool:
+        """The provider named the message: remember its ids, and one send less is in flight. With
+        ``counted=False`` the count is another send's, and stays."""
+        return await self._end("record", tenant_id, channel, conv, ids, counted, 0)
 
-    async def send_unnamed(self, tenant_id: str, channel: str, conv: str) -> bool:
+    async def send_unnamed(self, tenant_id: str, channel: str, conv: str, *, counted: bool = True) -> bool:
         """The send ended with no id: one less in flight, and the conversation stays uncertain for
         ``sending_s`` from now. A later send does not refresh that mark."""
-        async def write() -> None:
-            await self._one_less(tenant_id, channel, conv)
-            await self._redis.set(self.failed_key(tenant_id, channel, conv), "1",
-                                  ex=self.settings.sending_s)
-        return await self._write("unnamed", tenant_id, write)
+        return await self._end("unnamed", tenant_id, channel, conv, [], counted, self.settings.sending_s)
 
-    async def _one_less(self, tenant_id: str, channel: str, conv: str) -> None:
-        key = self.sending_key(tenant_id, channel, conv)
-        if int(await self._redis.decr(key) or 0) <= 0:
-            await self._redis.delete(key)
+    async def _end(self, op: str, tenant_id: str, channel: str, conv: str, ids: "list[str]", counted: bool,
+                   doubt_s: int) -> bool:
+        keys = [self.sending_key(tenant_id, channel, conv), self.failed_key(tenant_id, channel, conv),
+                *(self.sent_id_key(tenant_id, channel, mid) for mid in ids if mid)]
+        return await self._write(op, tenant_id, lambda: self._redis.eval(
+            self._end_script, len(keys), *keys, "0" if counted is False else "1", str(doubt_s),
+            str(self.settings.sent_id_s)))
 
     # ── the pause, and what the team said ────────────────────────────────────────────────────────
     async def record_team_message(self, tenant_id: str, channel: str, conv: str, *, line: str,
@@ -485,7 +482,7 @@ class SendLedgerChannel:
         if getattr(message, "reaction", None):
             return await self._inner.send(recipient, message)
         where = (self._tenant_id, str(getattr(self._inner, "name", "") or ""), str(recipient or ""))
-        await self._ledger.send_started(*where)
+        counted = await self._ledger.send_started(*where)
         result: Any = None
         failed: Optional[Exception] = None
         try:
@@ -493,13 +490,13 @@ class SendLedgerChannel:
         except Exception as exc:  # noqa: BLE001 — raised below, once this handler has ended
             failed = without_text(exc)
         if failed is not None:
-            await self._ledger.send_unnamed(*where)
+            await self._ledger.send_unnamed(*where, counted=counted)
             raise failed
         ids = [str(i) for i in (getattr(result, "message_ids", None) or []) if i]
         if bool(getattr(result, "ok", False)) and ids:
-            await self._ledger.send_named(*where, ids)
+            await self._ledger.send_named(*where, ids, counted=counted)
         else:
-            await self._ledger.send_unnamed(*where)
+            await self._ledger.send_unnamed(*where, counted=counted)
         return result
 
 
@@ -536,6 +533,28 @@ _MARK_SENDING = """
 redis.call('INCR', KEYS[1])
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
 return 1
+"""
+
+#: KEYS: the count of sends in flight, the mark of one that ended with no id, the ids this one was given.
+#: ARGV: whether its start was counted, how long the mark lives (0 for none), how long an id does. A counter
+#: and not a flag: of two sends that overlap, the first to end leaves the other's mark.
+_END_SEND = """
+-- $FAMILY:END
+for i = 3, #KEYS do redis.call('SET', KEYS[i], '1', 'EX', tonumber(ARGV[3])) end
+if tonumber(ARGV[2]) > 0 then redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[2])) end
+if ARGV[1] == '1' and redis.call('EXISTS', KEYS[1]) == 1 and redis.call('DECR', KEYS[1]) <= 0 then
+    redis.call('DEL', KEYS[1])
+end
+return 1
+"""
+
+#: KEYS: an id, the count of sends in flight, the mark of one that ended with no id. Answers whether the id
+#: is recorded and whether any send may still be unnamed.
+_WHOSE = """
+-- $FAMILY:WHOSE
+local sending = 0
+if tonumber(redis.call('GET', KEYS[2]) or '0') > 0 or redis.call('EXISTS', KEYS[3]) == 1 then sending = 1 end
+return {redis.call('EXISTS', KEYS[1]), sending}
 """
 
 #: KEYS: pause, lines (a sorted set, by when each was written). ARGV: pause value, pause seconds, now,
