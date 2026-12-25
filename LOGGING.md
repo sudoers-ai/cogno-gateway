@@ -191,6 +191,47 @@ veja `cogno/core/logging.py` no host como referência.
   Evolution é redigida mesmo em DEBUG** — secret ≠ conteúdo de usuário; vazar
   credencial em log de dev ainda é inaceitável.
 
+### `cogno_gateway.relay`
+
+What this sub-package sends is not the reply of a turn, so its lines are few and one per message at most.
+`tenant_sha=` and `to_sha=` are what the host's `digest` makes of an id, and `-` without one. An exception
+goes by its class. A message, a name, an address or a transcript never go in. `reason=` takes a value of a
+CLOSED set, written in code: `notifier.REASONS`, or the `reasons` the host builds its `HumanRelay` with, and
+`other` for anything else. `provider=` and `channel=` are the names code gives an adapter, written only when
+they are one plain lower-case word.
+`tests/unit/test_relay_logging.py` compares this list with the code.
+
+- **WARNING `event=notice_not_sent`**, with `state=not_sent|unknown`, `reason=` (a word of
+  `notifier.REASONS`) and `error=<class|none>`: a notice that did not go out, or may not have. It is the
+  only record of a message nobody is waiting for.
+- **INFO `event=notice_sent`**, with `channel=`, `kind=text|media|audio|poll` and `counted=`: the notice
+  left, and whether the host counted it.
+- **INFO `event=notice_rehearsed`**, with `provider=`, `kind=` and `chars=`: a message of a rehearsal
+  company. It was not sent.
+- **WARNING `event=notice_hook_failed`**, with `hook=on_sent|on_usage|on_told|keep_note` and
+  `error=<class>`: the message left, and something the host does with it did not happen.
+- **WARNING `event=preferred_channel_read_failed`**: the directory did not answer, so the message goes to
+  the contact it was addressed to. **WARNING `event=preferred_channel_down`**: the preferred channel
+  certainly delivered nothing, and the other one is tried.
+- **INFO `event=relay_role_refused`**, with `token=` (the role the decision used, from a closed set) and
+  `reason=` (one of the host's `reasons`, or `other`): no person was called, because the role is not a contact's.
+- **WARNING `event=relay_send_failed`**, with `to=agent|client`, `state=` and `error=`: one message of a
+  handoff that did not arrive, or may not have. **WARNING `event=relay_hook_failed`**, with `hook=` and
+  `error=`: a reader or a hook of the host failed, and the handoff went on without it.
+- **WARNING `event=relay_lines_not_carried`**, with `kept=<n>`, `of=<n>` and `error=<class|none>`: of what a
+  contact wrote while waiting, that many lines did not reach the attendant. The channel refused them twice, or
+  the conversation ended first. They are among the messages of the store. A conversation that ended before its
+  notice was accepted writes no such line, and nobody read anything of it.
+- **INFO `event=relay_command_not_carried`** and **`event=relay_repeat_dropped`**: something the attendant
+  wrote did not go to the contact, because it is a slip of a command or the message they had just sent.
+  **INFO `event=relay_late_refused`**: it was written before they were told whom they are with now, or while
+  nobody can say that they were, so it may have been for somebody else.
+- **INFO `event=relay_reminder_sent`**, with `state=`: once in the life of a conversation.
+- **WARNING `event=ledger_store_failed`**, with `op=` and `error=<class>`: the store of the send ledger did
+  not answer, and the caller got the `UNKNOWN` of that call.
+  **WARNING `event=ledger_not_recording`**, with `reason=no_store`: an armed company whose ledger has
+  nowhere to be written.
+
 ## `rooms`
 
 The package logs at two levels: WARNING for a failure it recovered from, INFO for a fact somebody counts.

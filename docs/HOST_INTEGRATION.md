@@ -35,6 +35,8 @@ How to wire `cogno-gateway` into a real application. The library ships the
 | Which rooms a tenant has, which are open, who may call the bot in one, and the room's daily cap (`groups`) | **gateway** (the rules, a store contract and an in-memory double) |
 | Who an author IS (registered, enabled, identified), the plan, the tenant's own settings, and what a silence is logged as | **host** |
 | The table of rooms, the ledger of what each session cost, and the lock a room's turns run under | **host** |
+| A notice to somebody who did not just write, what became of it, a conversation passed to a person and back, the pause while the team answers (`relay`) | **gateway** |
+| Who receives it, the words, the stores and the timers of that, and the moment each message arrived | **host** |
 | Outbound **structure** — which fields, which order, which grouping | **host** / its tools |
 | The HTTP endpoint (FastAPI/Flask/…), routing, background tasks | **host** |
 | Per-tenant channel creds (bot token / Evolution apikey+instance / secret) | **host** |
@@ -871,3 +873,143 @@ kept under another spelling of their id is not created again: they are counted i
 | `import_members(register_over_a_contact=True)` | a contact under that id is meant to be written again | what was kept there, role included, is lost |
 | `record_membership(name_from_title=...)` | the room is named after its title at once | whoever adds the bot writes a name that reaches your prompts |
 | `InMemoryGroupStore(keep_history_at_birth=True)` | a room keeps its history from the first day | nobody in the room, nor its operator, decided it yet |
+
+---
+
+## 11. Messages outside a turn
+
+`cogno_gateway.relay` sends nothing on its own: the host resolves who, keeps the stores and writes the words.
+
+### A notice
+
+`Notifier(registry, is_rehearsal=..., ...)` takes the live channels (`get`, `for_provider`) and the reader of
+the rehearsal companies, or a `None` that says there is none. `alert` also needs `directory` and `address_of`.
+Read `outcome.state`, never only its truth, when a person is told the result: `UNKNOWN` is neither "sent" nor
+"failed". An audit row of a rehearsal says so (`REHEARSED`).
+
+| Callable | When | If it fails |
+|---|---|---|
+| `prepare(channel, text, mentions, start_at)` | before a notice that marks members | the notice is not sent |
+| `on_sent(RoomSend)` | a room got a message | logged, the outcome stands |
+| `on_usage(Usage)` | any message left | logged, the outcome stands |
+| `on_told(tenant_id, recipient, provider)` | a person was spoken to outside their turn, or may have been | logged |
+| `keep_note(tenant_id, user_id, note, category)` | the person was found | logged |
+
+A contact recorded on a channel the company does not have is refused (`no_channel`, `other_family`), also when
+the company has one channel only: the same id may be somebody else there. Correct the record, not the choice of
+channel.
+
+**One person on several channels.** `PreferredChannel(PeopleRules(...))`. `attempt(row, report)` appends to
+`report` what the channel answered; `outcome.answer` of the notifier is that. Keep `route.doubt` with the
+message that will be tried again, and hand it back as `held=`.
+
+### A conversation with a person
+
+```python
+relay = HumanRelay(store, wording=Wording(my_texts, "en"), roles=roles, times=times, digest=my_digest)
+
+
+async def send(recipient, text):                        # of ONE company; it ANSWERS what became of the message
+    return await channel_of(recipient).send(recipient, OutboundMessage(text=text))
+
+
+if already_seen(dedup_key(tenant_id, channel, message_id, sender=sender)):      # before the relay, not after
+    return
+outcome = await relay.relay(tenant_id=tenant_id, sender_id=sender, text=text, send=send,
+                            received_at=arrived - 5)    # stamped when the channel handed the message over
+if not outcome:
+    ...                                                 # nobody is attending them: run the turn
+elif outcome.delivery is DeliveryState.NOT_SENT:
+    ...                                                 # it went nowhere: tell whoever wrote it
+```
+
+What keeps a message from the wrong person is this, and all of it is the host's:
+
+- **Stamp `received_at` when the channel hands the message over**, before a recording is turned into text and
+  before any wait, in seconds of the relay's clock. It is what keeps a message for one contact out of the
+  conversation with the next.
+- **Take a few seconds off it: five.** A message written before the attendant read the next notice may arrive
+  after it. The margin makes such a message `late`. It costs an attendant who answers within those seconds a
+  second try. `tests/unit/test_relay_storm.py` has both sides, with messages that take up to four seconds.
+- **Drop a repeated delivery first**, with `dedup_key`. The relay has no id of a message, so one that is
+  delivered twice is carried twice, and the second time may be after the conversation changed.
+- **One clock that never goes back**, for the relay, the store and `received_at`, in every process. When it goes
+  back, what was written before a notice looks as if it had been written after it.
+- **`send` answers what became of the message**: a `SendResult`, a `DeliveryState`, or the `SendOutcome` of the
+  notifier. `None` and a bare `False` are doubts, and **a conversation begins only with a notice the channel
+  accepted**: with a sender that answers nothing none ever begins, and each ends after five minutes.
+  `RelayOptions(confirm_in_doubt=True)` reads a doubt as accepted, and then a message may reach the next contact.
+- **Ids are text**, in every call and in the store. `relay` and `in_handoff` raise `ValueError` for a number: it
+  would match no row, and the agent would answer somebody who is with a person.
+- **Read the whole outcome, not only whether it is true.** `late` is true, because no turn runs, and its
+  `delivery` is `NOT_SENT`: the attendant has to be told that it went nowhere. A function around the relay that
+  returns a `bool` loses that. If `relay` raises, never send the message again: it may have gone.
+
+One thing stays open. A contact who is handed to a person again before what was on its way for them arrived (the
+goodbye, or a last message of the attendant) reads it in the new conversation. It was written to them, but about the
+last one. It takes a new hand-off within the time of one send, so a turn of the agent in between, two seconds of it,
+is normally enough. If you hand over with no turn, leave those seconds yourself.
+
+What the host runs, and keeps:
+
+- Call `expire` and `remind` on a timer, about once a minute. They are safe in two processes at once. `expire`
+  also calls whoever is first in a line nobody called, says again a notice that ended in doubt, and gives a
+  contact back after five minutes with no notice accepted. While that lasts, what they write is `queued`.
+- **A button that ends a conversation** calls `finish` and reads its answer. While the notice to the attendant may
+  be on its way (no `announced_at`, and less than a minute since `called_at`) it answers `closed=False`: the
+  conversation is still open, and nothing was said to anybody. Offer the button only for a row with an
+  `announced_at`, or say that it can be tried again in a minute.
+- `HandoffStore.open`, `promote`, `call`, `mark_announced`, `record_message`, `touch`, `finish` and
+  `mark_reminded` are one step each. In PostgreSQL that is a transaction that locks the attendant, and a partial
+  unique index on the active row of (company, attendant) next to the one of (company, client). **Give a new
+  unique index a name of its own**: `CREATE UNIQUE INDEX IF NOT EXISTS` with the name of an index you already
+  have does nothing, and says nothing. `InMemoryHandoffStore` is for one process, and the library has no other.
+- `called_at`, `announced_at`, `last_activity_at` and the `was` of `touch` are compared as they were given, so
+  keep them with no rounding (`double precision`), or round before they enter.
+- **Rows that were open before you had this package** have no `announced_at`, and would be announced again. Give
+  an active one its `created_at`, once, when you switch. Only those: in a row opened since, a missing
+  `announced_at` says that the attendant may not know, and after a minute they are told again.
+- **`on_finish` runs for the endings that go through `finish`**: the attendant's word and your button. It does not
+  run when `expire` ends a conversation (too long in line, silent, five minutes with no notice accepted), nor when
+  the notice certainly did not reach the attendant. What has to be kept of every ending is read from the store.
+- **What a contact wrote while waiting, and nobody read, is yours to deliver.** Once the conversation ended, those
+  lines are carried no more: not after the goodbye, and not in another conversation. They belong to the contact and
+  stay in the store. On the contact's next turn, give them to your agent as "not read", once, or the contact has to
+  write everything again:
+
+  ```python
+  kept = await store.messages(row.tenant_id, row.id)      # `row`: a closed one of this contact, from your own table
+  unread = [text for direction, text in kept if direction == CLIENT_IN]
+  ```
+
+  In a row that closed with no `announced_at` nobody read any of them, and the log does not say so. In one that has
+  it, `CLIENT_IN` is everything the contact wrote, and `event=relay_lines_not_carried` says how many of the lines of
+  the wait the attendant did not get, not which: give them as "may not have been read".
+- **Conversations are kept until you delete them.** No row and no message expires, and the library has no call that
+  deletes one: `InMemoryHandoffStore` keeps them as long as the process lives. They are words of people. In your own
+  store, delete the closed rows (`CLOSED_STATUSES`) and their messages by age, after the "not read" were delivered,
+  and all of a person's or a company's when it is erased.
+- `reasons=` is the closed set of what `start` may write as `reason=` in a log line. Without it the line says
+  `other`.
+- `RelayCommands.search_name` takes the host's search by name, so a slip of the ending word is not carried to
+  the contact. Without it only an exact word is a command.
+
+### The team answers from its own phone
+
+Wrap each channel with `wrap_channel` and check the `state` it answers: `NO_STORE` is an armed company whose own
+messages will look like the team's. On a message that left the account, `classify` and, for `team`,
+`record_team_message`. On a message of the contact, `hold`, and `agent_may_answer(state, when_unknown=...)`: with
+the store down, `False` silences the agent in every conversation and `True` may answer over a person.
+`sending_s` has to be longer than the longest send. A timer goes through `due_conversations` and `claim`; a claim
+with `known=False` is not an empty one.
+
+The ledger runs scripts: Redis from 2.6.12 on (`EVAL`, `SET … EX`), and not a cluster, which refuses a script
+whose keys are in different slots. Its keys hold words of people: whoever erases a person or a company goes
+through the five families of `LedgerFamilies`. `COGNO_GATEWAY_TEST_REDIS_URL` runs
+`tests/integration/test_relay_ledger_redis.py` against a server for tests.
+
+### A file behind a link
+
+The route calls `claim`, answers the same to every refusal, and logs `token_digest(token)` and `claim.reason`.
+The retention sweep passes `pinned=`, the tokens a scheduled message still points at; `pinned=None` erases
+nothing.

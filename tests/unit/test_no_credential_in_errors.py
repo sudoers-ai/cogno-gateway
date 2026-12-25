@@ -502,6 +502,39 @@ def test_the_replacement_keeps_what_a_caller_reads_and_drops_every_text():
     _assert_clean(_raised_surfaces(clean))
 
 
+def _kinds():
+    class Needy(RuntimeError):
+        def __new__(cls, key):
+            return super().__new__(cls)
+
+        def __init__(self, key):
+            super().__init__(key)
+
+    class Spoken(RuntimeError):
+        def __str__(self):
+            return f"refused {self.key}"
+
+    class Worded(RuntimeError):
+        """Writes its message out of what every instance of the class has."""
+
+        def __str__(self):
+            return f"refused {MIDDLE}"
+    spoken = Spoken("x")
+    spoken.key = MIDDLE
+    return {"needs its arguments": (Needy(MIDDLE), RuntimeError), "writes its own": (Worded(), RuntimeError),
+            "writes an attribute": (spoken, RuntimeError), "a key": (KeyError(MIDDLE), KeyError),
+            "a document": (json.JSONDecodeError("bad", MIDDLE, 0), json.JSONDecodeError)}
+
+
+@pytest.mark.parametrize("name", list(_kinds()))
+def test_a_failure_of_any_class_is_repeated_without_a_word_of_it(name):
+    """The same helper for what is not a call: a hook of the host, a store."""
+    original, kind = _kinds()[name]
+    clean = failure.without_text(original)
+    assert type(clean) is kind and type(original).__name__ in str(clean)
+    assert MIDDLE not in _raised_surfaces(clean) and MIDDLE not in str(vars(clean))
+
+
 def test_the_check_sees_a_planted_key(caplog):
     """Control: each surface the assertions above read is one a leak would show on."""
     log = logging.getLogger("cogno_gateway.planted")
