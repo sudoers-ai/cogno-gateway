@@ -197,6 +197,28 @@ async def test_an_attempt_that_answers_a_state_is_read_by_it():
     assert (way.row, way.doubt, sender.tried) == (TG, "", ["t"])            # a rehearsal is no failure
 
 
+@pytest.mark.parametrize("answer, tried, doubt, sent", [
+    (SendResult(ok=False, error="403 HTTPStatusError"), ["t", "w"], "", False),
+    (SendResult(ok=False, error="ReadTimeout"), ["t"], "Telegram", False),
+    (SendResult(ok=False), ["t"], "Telegram", False), (SendResult(ok=True, message_ids=["1"]), ["t"], "", True),
+    ("id-1", ["t"], "Telegram", True)], ids=["refused", "lost", "silent", "sent", "a text"])
+async def test_a_result_that_says_not_ok_is_never_a_delivery(answer, tried, doubt, sent):
+    asked = []
+
+    async def attempt(row, report):                                         # hands the channel's own answer back
+        asked.append(row.user_id)
+        return answer
+    rule = People(WA, TG).rule
+    for more in ({}, dict(ok=bool)):
+        if isinstance(answer, str) and more:
+            doubt = ""                                                      # the host's word, for what is no answer
+        asked.clear()
+        way, done = await rule.send_by(Route(TG, "Telegram"), WA, attempt, **more)
+        assert (asked, way.doubt, done) == (tried, doubt, answer)
+        way, _ = await rule.send_by(Route(TG, "Telegram"), WA, attempt, held="Telegram", **more)
+        assert (way.doubt == "") is (sent and not doubt)
+
+
 async def test_the_option_that_sends_again_is_literal():
     for flag, tried in ((1, ["t"]), (True, ["t", "w"])):
         sender = Sender(t=None)

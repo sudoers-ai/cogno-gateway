@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from cogno_gateway.relay._log import Digest, digest_of
 from cogno_gateway.relay.delivery import DeliveryState, SendOutcome, may_have_arrived, state_of
+from cogno_gateway.types import SendResult
 
 __all__ = [
     "Attempt",
@@ -67,6 +68,14 @@ class Route:
         """The person as a confirmation names them, with the channel when the preference chose it."""
         label = str(getattr(self.row, "label", "") or "")
         return f"{self.name_form(label)} ({self.channel})" if self.channel else label
+
+
+#: What an attempt may return that says itself what became of the message.
+_ANSWERS = (DeliveryState, SendOutcome, SendResult)
+
+
+def _delivered(done: Any) -> bool:
+    return state_of(done) is DeliveryState.SENT
 
 
 class ChannelInDoubt(RuntimeError):
@@ -183,7 +192,7 @@ class PreferredChannel:
                 if self.people.same_role(r, origin) and self.people.active(r)]
 
     async def send_by(self, way: Route, origin: Any, attempt: Attempt, *,
-                      ok: "Callable[[Any], bool]" = bool, held: str = "", directory: Any = None,
+                      ok: "Callable[[Any], bool]" = _delivered, held: str = "", directory: Any = None,
                       tenant_id: str = "", only_contact_reports: bool = True,
                       silence_is_refusal: bool = False) -> "tuple[Route, Any]":
         """Send by ``way``; when that channel certainly delivered nothing, by ``origin``. Never both when
@@ -191,9 +200,11 @@ class PreferredChannel:
         nothing else is tried.
 
         ``attempt(row, report)`` sends to one contact and appends to ``report`` what the channel answered or
-        raised (:func:`~cogno_gateway.relay.delivery.may_have_arrived` reads it); ``ok`` says whether what
-        it returned is a delivery. An attempt that returns a
-        :class:`~cogno_gateway.relay.delivery.SendOutcome` is read by its state, report or no report.
+        raised (:func:`~cogno_gateway.relay.delivery.may_have_arrived` reads it). An attempt that returns a
+        ``DeliveryState``, a :class:`~cogno_gateway.relay.delivery.SendOutcome` or a ``SendResult`` is read by
+        its state, report or no report and whatever ``ok`` says: an answer that says "not ok" is an object
+        like any other, and is no delivery for being one. ``ok`` says whether anything else that is returned
+        is a delivery; without one, only a bare ``True`` is.
 
         ``held`` is the doubt an earlier try left, handed back by a sender that tries again: only that
         channel is tried, whatever the preference says by then. It is looked for among ``way``, ``origin``
@@ -209,10 +220,13 @@ class PreferredChannel:
         name = self.people.channel_name
         back = self._route(origin, name(origin))
 
+        def _went(done: Any) -> bool:
+            return _delivered(done) if isinstance(done, _ANSWERS) else bool(ok(done))
+
         def _doubt(there: Route, done: Any, report: "list[Any]") -> str:
-            if ok(done):
+            if _went(done):
                 return ""
-            if isinstance(done, (SendOutcome, DeliveryState)):
+            if isinstance(done, _ANSWERS):
                 return name(there.row) if state_of(done) is DeliveryState.UNKNOWN else ""
             if not report:
                 return "" if silence_is_refusal is True else name(there.row)
@@ -227,7 +241,7 @@ class PreferredChannel:
                 raise ChannelInDoubt("the channel in doubt is no channel of this person")
             done = await attempt(near.row, None if near.row is origin and only_contact_reports is False
                                  else [])
-            return replace(near, doubt="" if ok(done) else held), done
+            return replace(near, doubt="" if _went(done) else held), done
         if way.row is origin:
             if only_contact_reports is False:
                 return way, await attempt(origin, None)
@@ -238,9 +252,8 @@ class PreferredChannel:
         report = []
         done = await attempt(way.row, report)
         doubt = _doubt(way, done, report)
-        rehearsed = isinstance(done, (SendOutcome, DeliveryState)) and (
-            state_of(done) is DeliveryState.REHEARSED)
-        if ok(done) or doubt or rehearsed:
+        rehearsed = isinstance(done, _ANSWERS) and state_of(done) is DeliveryState.REHEARSED
+        if _went(done) or doubt or rehearsed:
             return replace(way, doubt=doubt), done
         logger.warning("event=preferred_channel_down")
         report = []
