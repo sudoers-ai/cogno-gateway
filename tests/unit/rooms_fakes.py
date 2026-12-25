@@ -297,4 +297,5 @@ class Names:
 
     def written_in(self, text, names):
         there = [n for n in names if self.span(text, n)]
-        return [n for n in there if not any(o != n and self.span(o, n) for o in there)]
+        return [n for n in there
+                if not any(len(self.words(o)) > len(self.words(n)) and self.span(o, n) for o in there)]

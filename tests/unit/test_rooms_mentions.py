@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 from types import SimpleNamespace
 
 import pytest
 
 from cogno_gateway.rooms.mentions import (
     Candidate,
+    NamedMembers,
     allowed,
     as_vocative,
     lead_with,
@@ -78,7 +80,7 @@ def test_what_nobody_filled_in_is_never_a_name():
     """A ``None`` is not a person called «None», nor a token that says so."""
     assert allowed(Candidate(None, "Me"), [], {"None", "1"}, cap=2, team_roles=TEAM) == []
     assert allowed(Candidate("1", None), [], {"1"}, cap=2, team_roles=TEAM) == [Mention("1", "")]
-    assert named_in_notice("None, come", [Candidate("1", None)], NAMES) == []
+    assert named_in_notice("None, come", [Candidate("1", None)], NAMES) == NamedMembers()
     nameless = Mention("1", None)
     assert lead_with(Channel(), "None, come", [nameless], NAMES) == ("@1 None, come", [nameless])
     assert mark_line([nameless], templates={"en": "{names}"}, language="en", fallback="en", form=NAMES.form) == ""
@@ -134,17 +136,53 @@ def test_a_name_at_the_start_of_a_hosts_text():
 
 # ── inside a notice ───────────────────────────────────────────────────────────────────────────────
 
+def called(text, *members) -> list:
+    """Whom ``text`` calls, when there is no doubt about anybody."""
+    out = named_in_notice(text, members, NAMES)
+    assert out.ambiguous == ()
+    return list(out.members)
+
+
 def test_a_name_two_members_share_calls_neither():
     one, two, bia = Candidate("1", "Ana"), Candidate("2", " Ana "), Candidate("3", "Bia")
-    assert named_in_notice("Ana and Bia, confirm", [one, two, bia, Candidate("4")], NAMES) == [bia]
-    assert named_in_notice("Ana and Bia, confirm", [one, bia], NAMES) == [one, bia]
+    assert named_in_notice("Ana and Bia, confirm", [one, two, bia, Candidate("4")], NAMES) == NamedMembers(
+        (bia,), ((one, two),))
+    assert called("Ana and Bia, confirm", one, bia) == [one, bia]
+    assert called("Bia, confirm", one, two, bia) == [bia]                  # a doubt nobody wrote is not one
+
+
+#: One name, as different people write it.
+ONE_NAME = ["José Lima", "JOSE LIMA", "Jose  Lima", "josé lima"]
+
+
+@pytest.mark.parametrize("written", ONE_NAME)
+@pytest.mark.parametrize("labels", list(itertools.permutations(ONE_NAME, 2)), ids=lambda v: "/".join(v))
+def test_two_spellings_of_one_name_call_neither_whatever_the_order(labels, written):
+    one, two = Candidate("1", labels[0]), Candidate("2", labels[1])
+    said = named_in_notice(f"{written}, confirm", [one, two, Candidate("3", "Bia")], NAMES)
+    assert said == NamedMembers((), ((one, two),))
+    assert allowed(None, said.members, {"1", "2", "3"}, cap=5, team_roles=TEAM, team_send=True) == []
+
+
+def test_one_person_listed_under_two_spellings_is_one_person():
+    one, again = Candidate("1", "José"), Candidate("1", "JOSE")
+    assert called("Jose, confirm", one, again) == [one] and called("Jose, confirm", again, one) == [again]
+    # With no id nobody can say that they are the same.
+    nobody = Candidate("", "José"), Candidate("", "José")
+    assert named_in_notice("Jose, confirm", nobody, NAMES) == NamedMembers((), (nobody,))
+
+
+def test_what_a_name_resolved_to_does_not_print_who_it_is():
+    said = named_in_notice("Zoe and Bia", [Candidate("w1", "Zoe"), Candidate("w2", "ZOE"), Candidate("w3", "Bia")], NAMES)
+    assert repr(said) == "NamedMembers(members=1, ambiguous=1)"
 
 
 def test_a_name_that_only_opens_a_longer_one_is_not_that_member():
     ana = Candidate("1", "Ana")
-    assert named_in_notice("Ana Paula, confirm", [ana], NAMES) == []
-    assert named_in_notice("Ana Paula and Ana, confirm", [ana], NAMES) == [ana]
-    assert named_in_notice("anagram", [ana], NAMES) == []
+    assert called("Ana Paula, confirm", ana) == []
+    assert called("Ana Paula and Ana, confirm", ana) == [ana]
+    assert called("anagram", ana) == []
+    assert called("Ana Paula, confirm", ana, Candidate("2", "ANA")) == []
 
 
 def test_the_token_takes_the_names_place_in_a_notice():
@@ -152,6 +190,15 @@ def test_the_token_takes_the_names_place_in_a_notice():
     assert place_named(Channel(), text, [ANA, BIA], NAMES) == ("Ana Paula, @1 and @2: confirm", [ANA, BIA])
     assert place_named(Channel(silent=("1",)), text, [ANA, BIA], NAMES)[1] == [BIA]
     assert place_named(Channel(), "nobody", [ANA, Mention("3", "")], NAMES) == ("nobody", [])
+
+
+def test_two_marks_of_one_name_are_placed_nowhere():
+    """The text does not say which of the two it wrote, so the first of the list does not get it."""
+    one, two = Mention("1", "José"), Mention("7", "JOSE")
+    for marks in ([one, two, BIA], [two, one, BIA]):
+        for text in ("José, Bia Rosa", "Jose and José, Bia Rosa"):
+            assert place_named(Channel(), text, marks, NAMES) == (text.replace("Bia Rosa", "@2"), [BIA])
+    assert place_named(Channel(), "José, come", [one, one], NAMES) == ("@1, come", [one])
 
 
 def test_the_frame_of_a_notice_holds_nobody_to_be_called():

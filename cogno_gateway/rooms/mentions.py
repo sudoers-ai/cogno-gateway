@@ -14,8 +14,10 @@ notice, where the name was written). Each returns the text to send AND the
 :class:`~cogno_gateway.types.Mention` values that were really placed, so a mark never rides without its
 token nor a token without its mark. Nothing to mark means the same text, byte for byte.
 
-Reading a NAME inside a text (folding accents, whole words, two people with one name) is the host's,
-and arrives as :class:`NameReader`.
+**Two people with one name are nobody.** Names are compared by their folded words, so «José» and «JOSE» are
+one name: a notice that writes it calls neither, and :func:`named_in_notice` says between whom the doubt is,
+for the caller to ask. Reading a name inside a text (folding accents, whole words) is the host's, and arrives
+as :class:`NameReader`.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from cogno_gateway.types import MAX_MENTIONS, Mention
 __all__ = [
     "Candidate",
     "NameReader",
+    "NamedMembers",
     "VOCATIVE_LEAD_WORDS",
     "allowed",
     "as_vocative",
@@ -69,6 +72,20 @@ class Candidate:
     user_id: str
     label: str = ""
     role: str = ""
+
+
+@dataclass(frozen=True, repr=False)
+class NamedMembers:
+    """Whom a text's names call (:func:`named_in_notice`). ``members`` is one person per name; ``ambiguous`` is,
+    for each name the text writes that belongs to more than one person, all of them, in the order they were
+    given. Nobody in ``ambiguous`` may be marked: the caller asks which one was meant. Its ``repr`` has only
+    how many."""
+
+    members: "tuple[Candidate, ...]" = ()
+    ambiguous: "tuple[tuple[Candidate, ...], ...]" = ()
+
+    def __repr__(self) -> str:
+        return f"NamedMembers(members={len(self.members)}, ambiguous={len(self.ambiguous)})"
 
 
 def notice_cap(most: int) -> int:
@@ -213,22 +230,45 @@ def _alone_span(names: NameReader, text: str, label: str) -> "Optional[tuple[int
     return None
 
 
-def named_in_notice(text: str, members: "Sequence[Candidate]",
-                    names: NameReader) -> "list[Candidate]":
-    """The members whose name a notice WRITES, for :func:`allowed` to decide on. A label two members share
-    resolves to NEITHER, and so does one that only opens a longer name: a notice never calls the wrong
-    person. A member with no label is never found."""
-    by_label: "dict[str, list[Candidate]]" = {}
-    for c in members:
-        label = str(getattr(c, "label", "") or "").strip()
-        if label:
-            by_label.setdefault(label, []).append(c)
+def _people(owners: "Iterable[Candidate]") -> "tuple[Candidate, ...]":
+    """The different PEOPLE among candidates of one name. Somebody listed twice under one id is one person;
+    a candidate with no id is not known to be anybody else."""
     out: "list[Candidate]" = []
-    for name in names.written_in(text, list(by_label)):
-        owners = by_label.get(name, [])
-        if len(owners) == 1 and _alone_span(names, text, name) is not None:
-            out.append(owners[0])
-    return out
+    seen: "set[str]" = set()
+    for c in owners:
+        uid = str(getattr(c, "user_id", "") or "")
+        if uid and uid in seen:
+            continue
+        seen.add(uid)
+        out.append(c)
+    return tuple(out)
+
+
+def named_in_notice(text: str, members: "Sequence[Candidate]", names: NameReader) -> NamedMembers:
+    """The members whose name a notice WRITES, for :func:`allowed` to decide on, and the names it writes that
+    belong to more than one of them.
+
+    Members are grouped by the folded words of their label (``names.words``), so two spellings of one name are
+    one name. A name of two people calls NEITHER, whatever the order of ``members``: they come back in
+    ``ambiguous``. A name that only opens a longer one calls nobody either, and a member with no label is
+    never found."""
+    by_name: "dict[tuple[str, ...], list[Candidate]]" = {}
+    for c in members:
+        words = tuple(names.words(str(getattr(c, "label", "") or "")))
+        if words:
+            by_name.setdefault(words, []).append(c)
+    spelled = {str(owners[0].label).strip(): _people(owners) for owners in by_name.values()}
+    called: "list[Candidate]" = []
+    ambiguous: "list[tuple[Candidate, ...]]" = []
+    for name in names.written_in(text, list(spelled)):
+        people = spelled.get(name, ())
+        if not people or _alone_span(names, text, name) is None:
+            continue
+        if len(people) == 1:
+            called.append(people[0])
+        else:
+            ambiguous.append(people)
+    return NamedMembers(tuple(called), tuple(ambiguous))
 
 
 def _accepts(channel: Any) -> int:
@@ -244,8 +284,9 @@ def place_named(channel: Any, text: str, marks: "Sequence[Mention]", names: Name
     Returns ``(text to send, mentions placed)``.
 
     A mark with no token (the channel cannot notify this member), with no label, or whose name is no longer
-    in the text keeps the plain words and does not ride. No more than the channel accepts are placed, so
-    the send cannot fail for excess marks.
+    in the text keeps the plain words and does not ride; and neither does one whose name, by its folded words,
+    is also another person's in ``marks``: the text does not say which of them it wrote. No more than the
+    channel accepts are placed, so the send cannot fail for excess marks.
 
     ``start_at`` is where the text the names were READ from begins: a frame the host writes around a notice
     («Notice from {sender}: …») holds the sender's name, which is nobody to be called."""
@@ -253,11 +294,14 @@ def place_named(channel: Any, text: str, marks: "Sequence[Mention]", names: Name
     head = max(0, min(int(start_at or 0), len(text)))
     out = text
     placed: "list[Mention]" = []
+    owners: "dict[tuple[str, ...], set[str]]" = {}
+    for m in marks:
+        owners.setdefault(tuple(names.words(str(m.label or ""))), set()).add(str(m.user_id))
     for m in marks:
         if len(placed) >= accepts:
             break
         tok = _token(channel, m)
-        if not tok or not m.label:
+        if not tok or not m.label or len(owners[tuple(names.words(str(m.label)))]) > 1:
             continue
         span = _alone_span(names, out[head:], m.label)
         if span is None:
