@@ -167,6 +167,21 @@ veja `cogno/core/logging.py` no host como referência.
     delivery until it has one), `event=group_bot_handle_missing` (a mention never calls the bot),
     `event=channel_build_failed`, `event=channel_unknown_provider` and `event=channel_row_skipped` (that row is
     not live and the others are; `error=WebhookKeyCollision` is a key that another channel claims too).
+- **The lines of `cogno_gateway.groups` say what went wrong with a room and never which room.** No room id or
+  name, no member's id, phone or label, no LID, no webhook key and no amount goes in any of them; an
+  exception goes by its class. A host that needs the room looks it up by its own request context.
+  - WARNING with `error=<class>`, each one a step that was given up while the rest went on:
+    `event=group_membership_failed` and `event=group_room_register_failed` (the room stays as it was),
+    `event=group_member_link_failed` and `event=group_member_create_failed` (one per contact of an import, or
+    one for the whole when the directory could not be read), `event=known_room_members_read_failed` (only who
+    spoke is known), `event=group_door_store_failed` and `event=group_door_flag_failed` (the door is shut).
+  - WARNING on `event=group_budget_unreadable`, with `reason=`: the room is silent because its cap could not
+    be compared with its spend. `cap_not_a_number`, `cap_not_positive`, `share_not_a_fraction`, `no_scope`,
+    `no_reader`, `spend_not_an_amount`, or `reader_failed` with `error=<class>`. A cap that was simply reached
+    logs nothing here: the caller knows it and says so.
+  - INFO on `event=group_members_imported`, one per import an operator asked for: `outcome=`, five counts and
+    `applied=`. INFO on `event=imported_members_left_out`, with `outcome=` and `count=`: a notice names fewer
+    people than the application's list of the room.
 - Parse/send de happy-path é **DEBUG** (o host é dono do ciclo de request). Isto inclui o
   `parse_own_message` (a irmã de `parse_inbound` que lê uma mensagem `fromMe` vinda de outro
   aparelho): é um parser puro e **não emite log nenhum**. O `OwnMessage.source` — o palpite do
