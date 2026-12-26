@@ -398,6 +398,21 @@ async def test_a_reply_to_the_bot_is_told_by_the_rooms_own_lines():
     await quiet(second, "replies_to_member", reply_to_message_id="in1", reply_to_bot="yes")
 
 
+async def test_a_reply_to_a_line_the_short_buffer_let_go_of_is_still_to_the_bot():
+    """The room remembers the ids of what the bot sent for longer than its lines."""
+    club = Club()
+    club.group = club.row(trigger="mention")
+    await club.bot_says("O adubo chegou.", "n1")
+    for i in range(8):
+        club.clock.now += LIVE.window_s / 4
+        await club.write(f"reguei o canteiro {i}", "12")
+    assert not any(ln.from_bot for ln in await club.buffer.recent(*ROOM))
+    assert (await club.speak(QUESTION, reply_to_message_id="n1")).mode == "question"
+    await quiet(club, "replies_to_member", reply_to_message_id="n2", ran=1)
+    assert (await club.hear("para de se meter", reply_to_message_id="n2")).hush is None
+    assert (await club.hear("para de se meter", reply_to_message_id="n1")).hush is True
+
+
 async def test_a_reply_the_channel_already_knows_is_to_the_bot():
     club = Club()
     club.group = club.row(trigger="mention")
