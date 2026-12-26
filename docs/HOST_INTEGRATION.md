@@ -832,6 +832,34 @@ sweep = history_expiry_sweeper(my_history_store, retention_days=30, loaded_reten
 
 ---
 
+### Speaking without being called (`cogno_gateway.rooms.live`)
+
+- **The order.** For every line of a known member: `Unasked.hear` first, then `buffer.append`, and then, only when
+  nothing called the bot, `Unasked.speak`. `hear` is what a request to stop is heard by, so it runs for the lines that
+  call the bot too, and in a room whose own switch is off.
+- **The switches.** `enabled` is your deployment's, `Group.chatty` the room's, `Faces` the persona's. Each one is on
+  only as the literal `True`, and nothing a member writes is read before the three of them.
+- **The ceilings.** `LiveLimits` has no default. The caps count ATTEMPTS, not messages: a turn that failed or was not
+  worth saying spent one, and so did one the hour refused. An answer to a question the bot itself asked does not wait
+  for `interval_s`; it counts in the day and in the hour, and is gone on with once.
+- **The hours.** `quiet_hours(tenant_id, channel, room, now)` is yours, with the time zone of whoever lives there. Only
+  the literal `False` opens; it is asked again before the send. `None` says that you have none.
+- **The keys.** Declare `LiveFamilies.table()` in your `RoomKeys`, or `Brakes` refuses to be built: the purges of a room
+  and of a tenant have to reach these keys.
+- **Silence by default.** A store, a buffer, a name, a history or a clock that does not answer is a reason to be quiet.
+  A mark the store did not take (`Heard.hush is False`) is kept by the process that heard it, for its whole span, and
+  offered to the store again, for what is left, each time that process reads a brake of any room, until the store answers.
+  From the moment the store is back to that read another process does not know it, and a process that restarts before it
+  loses it. A mark the store already held is not changed.
+- **`run`** is your turn: the room's lock (`groups.door.room_lock_key`), its spend (`groups.door.room_spend_allows`, with
+  a `share` for turns nobody called) and the instruction of `turn.mode` live there. It is cancelled at `turn_limit_s`; what
+  it already committed is yours to undo. Return the reply and how the turn stopped: only a stop in `sayable_stops` is
+  sent.
+- **After it.** `Outcome.reply` and `Outcome.sent` are what your turn and your adapter returned, for the links you keep
+  between the two.
+- **Another language.** `LineReader` takes a `Words`; `PORTUGUESE` is the one that ships. No list has a default, because
+  one that is missing is a brake that is not there.
+
 ## 10. Group rooms: from the webhook to a turn
 
 `cogno_gateway.groups` decides; the host keeps the rows and runs the turn. In this order, and a «no» at any
