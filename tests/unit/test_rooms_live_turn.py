@@ -83,6 +83,34 @@ async def test_a_conversation_from_the_first_word_to_the_last():
     assert len(club.said) == 3
 
 
+@pytest.mark.parametrize("wait, others", [(LIVE.window_s - 10, 0), (5, 7)],
+                         ids=["an answer every few minutes", "a room that writes while it thinks"])
+async def test_it_goes_on_once_however_the_answers_come(wait, others):
+    """Its first question is no longer recent, or no longer in the short buffer, when the next answer comes."""
+    club = Club()
+    club.wire(brakes=Brakes(RedisMarks(club.redis), keys=club.keys, families=FAMILIES, clock=club.clock,
+                            limits=live(hourly_cap=30, daily_cap=50)))
+    club.on = Faces(answering=False, asking=True)
+    await club.lively()
+
+    async def during():
+        for i in range(others):
+            club.clock.now += 1
+            await club.write(f"conversa paralela {i}", "13")
+
+    club.during, met = during, []
+    for i in range(6):
+        club.reply.reply = f"E qual a cor do número {i}?"
+        out = await club.speak(CHAT if i == 0 else f"foi no sábado mesmo {i}", "12")
+        met.append(out.mode or out.reason)
+        club.clock.now += wait
+    assert met == ["ask", "follow_up", "no_mode", "no_mode", "no_mode", "no_mode"]
+    club.during, club.on = None, Faces(answering=True, asking=True)
+    club.clock.now += 900
+    assert (await club.speak(QUESTION)).mode == "question"          # a member asks: that is another thread
+    assert (await club.speak("foi no sábado mesmo", "12")).mode == "follow_up"
+
+
 async def test_the_answer_to_a_notice_is_not_gone_on_with():
     club = Club()
     await club.bot_says("Aviso: a água volta às três. Alguém precisa de ajuda?", "n1")

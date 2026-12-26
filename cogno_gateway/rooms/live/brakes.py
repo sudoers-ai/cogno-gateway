@@ -345,7 +345,7 @@ class Brakes:
     # ── what the bot said on its own ─────────────────────────────────────────────────────────────
     async def spoke(self, where: Where) -> "Optional[str]":
         """The room's spoke mark: the id of the line the bot last said on its own, a value that is no line's
-        while that id is not known, ``""`` when it has not spoken for ``spoke_s``, and ``None`` when nobody
+        while nobody named it (:meth:`name_line`), ``""`` when it has not spoken for ``spoke_s``, and ``None`` when nobody
         can tell."""
         try:
             return await self._store().get(self._key(self._families.spoke, where)) or ""

@@ -611,17 +611,18 @@ class Unasked:
             raise _Quiet(REASON_SEND_FAILED)
         # It was said. What is left only remembers it, and cannot unsay it.
         try:
-            await self._remember(where, sent, text, msg, line)
+            await self._remember(plan, sent, text, msg, line)
         except Exception as exc:  # noqa: BLE001 — see above
             _failed("remember", type(exc).__name__)
         return Outcome(mode=plan.mode, reply=reply, sent=sent)
 
-    async def _remember(self, where: Where, sent: Any, text: str, msg: Any, line: RoomLine) -> None:
+    async def _remember(self, plan: _Plan, sent: Any, text: str, msg: Any, line: RoomLine) -> None:
         """The bot's own line, so that whoever answers it is heard, and which line it was, so that an answer
-        to its question is known for one."""
-        await record_bot_send(self._buffer, *where, sent=sent, text=text, bot_label=self._bot_label,
+        to its question is known for one. The line that already went on with a question is not named: the mark
+        stays, and nothing goes on from it, however slowly the answers come."""
+        await record_bot_send(self._buffer, *plan.where, sent=sent, text=text, bot_label=self._bot_label,
                               answered=line.author_id, in_reply_to=str(getattr(msg, "message_id", "") or ""),
                               clock=self._clock)
         ids = [i for i in (getattr(sent, "message_ids", None) or ()) if i]
-        if ids:
-            await self._brakes.name_line(where, bot_message_id(ids[0]))
+        if ids and plan.mode != MODE_FOLLOW_UP:
+            await self._brakes.name_line(plan.where, bot_message_id(ids[0]))

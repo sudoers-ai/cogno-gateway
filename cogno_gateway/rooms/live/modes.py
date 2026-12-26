@@ -15,9 +15,9 @@ could not be read) picks nothing.
 
 **Once per conversation.** Whatever the bot already said in the room closes the three modes that OPEN a
 subject. The room's *spoke mark* is what remembers it after the line left the buffer: the id of the line the
-bot last said on its own, or a value no line has. What the bot said is never a conversation it can join, nor
-a question it can pick up, and it goes on only with its own question: the courtesy that ends an answer
-somebody asked for continues nothing.
+bot last said on its own, or a value no line has, which is what the line of a :data:`MODE_FOLLOW_UP` leaves.
+What the bot said is never a conversation it can join, nor a question it can pick up, and it goes on only
+with its own question: the courtesy that ends an answer somebody asked for continues nothing.
 """
 
 from __future__ import annotations
@@ -143,8 +143,8 @@ def _people(lines: "Iterable[RoomLine]") -> "set[str]":
 def _is_follow_up(lines: "Sequence[RoomLine]", now: Any, spoke: str, *, reader: LineReader,
                   limits: LiveLimits) -> bool:
     """Is the PREVIOUS line the question the bot asked on its own (the one the mark names), asked lately, and
-    the ONLY thing it said lately? The last part is what keeps a second question from going on for ever: the
-    thread is continued once."""
+    the ONLY thing it said lately? The thread is continued once: the line that continued it is never the one
+    the mark names, and the last part says so again while both are recent."""
     if not lines or not spoke:
         return False
     last = lines[-1]
