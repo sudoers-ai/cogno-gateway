@@ -351,14 +351,14 @@ class Brakes:
         one that fails ends the round, and the rest waits for the next."""
         if not self._owes:
             return
-        self._owes = False
+        self._owes = finished = False
         try:
             for key, ends in self._unwritten.owed(now):
                 await self._store().take(key, ttl_s=math.ceil(ends - now))
                 self._unwritten.offered(key, ends)
-        except BaseException:                       # a cancelled round is not a finished one
-            self._owes = True
-            raise
+            finished = True
+        finally:                                    # a round that failed, or was cancelled, is still owed
+            self._owes = self._owes or not finished
 
     async def note_team(self, where: Where) -> bool:
         """Somebody of the team wrote here: quiet for ``team_quiet_s``. ``False`` when only this process knows
