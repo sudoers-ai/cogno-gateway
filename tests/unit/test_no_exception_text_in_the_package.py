@@ -70,6 +70,9 @@ ALLOWED = {
         "address this package registers has it",
     ("outbound_address", "_is_this_machine", "raise"):
         "a local bind that failed, before any request: it holds an errno, and `_verdict` swallows it",
+    ("rooms/live/turn", "speak", "quiet.outcome"):
+        "raised by this module alone, with a reason of the closed set `REASONS`, which `Outcome` checks when "
+        "it is made; it takes no text",
     ("whatsapp_export", "_text_of", "raise ExportRefused … from None"):
         "a file somebody uploaded: no request is made in this module, and no credential reaches it",
     ("whatsapp_export", "_text_of_zip", "raise ExportRefused … from None"):

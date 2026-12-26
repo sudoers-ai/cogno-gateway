@@ -250,3 +250,19 @@ No line holds a room, a person, a tenant or a piece of text: `error=` is the exc
 | `group_history_write_failed` | WARNING | `op` `error` | the long store did not take a line, or a purge of it failed |
 | `group_history_read_failed` | WARNING | `op` `error` | the long store could not be read; it is «not known», never zero |
 | `group_history_expired` | INFO | `count` | a sweep removed lines past their retention |
+
+## `rooms.live`
+
+A turn nobody asked for says once what became of it, in INFO, and WARNING is a step that failed and ended in
+silence. No line holds a room, a person, a tenant or a piece of text: `mode=` is one of `modes.MODES`,
+`reason=` one of `turn.REASONS`, `stop=` a word of the host's own `known_stops`, or `other`, or `none`, `op=`
+a closed word, and `error=` the name of a class. `tests/unit/test_rooms_live_logging.py` compares this table
+with the code.
+
+| Event | Level | Fields | When |
+| --- | --- | --- | --- |
+| `group_engage_spoke` | INFO | `mode` | the bot spoke without being called |
+| `group_engage_silent` | INFO | `reason` `stop` | a line was considered and the bot said nothing; a switch that is off and a message that is not text write no line |
+| `group_engage_hushed` | INFO | — | a member asked the bot to stop, and the room is quiet from now on |
+| `group_engage_step_failed` | WARNING | `op` `error` | a setting, a reader, the turn or the send of the host raised, or gave what it may not |
+| `group_engage_store_failed` | WARNING | `op` `error` | a mark or a count of the room could not be read or written; the brake is on |
