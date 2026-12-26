@@ -11,7 +11,7 @@ import pytest
 
 from cogno_gateway.rooms.buffer import RedisRoomBuffer
 from cogno_gateway.rooms.keys import ROOM as ROOM_SHAPE
-from cogno_gateway.rooms.keys import KeyFamily, RoomKeys
+from cogno_gateway.rooms.keys import KeyFamily, RoomKeyError, RoomKeys
 from cogno_gateway.rooms.live import brakes as module
 from cogno_gateway.rooms.live.brakes import (
     SLOT_REASONS,
@@ -517,6 +517,18 @@ async def test_the_word_is_claimed_once(store):
     clock.now += LIVE.spoke_s
     assert await it.spoke(ROOM) == ""
     assert await it.claim_speech(ROOM, before="bot:9") == "claimed"            # nobody spoke since
+
+
+@pytest.mark.parametrize("line_id", ["", "  ", None, True, 1.5], ids=["empty", "blank", "none", "bool", "fraction"])
+async def test_a_line_with_no_id_does_not_erase_the_claim(store, line_id):
+    marks, clock = store
+    it = brakes(marks, clock)
+    assert await it.claim_speech(ROOM, before="") == "claimed"
+    mark = await it.spoke(ROOM)
+    with pytest.raises(RoomKeyError):
+        await it.name_line(ROOM, line_id)
+    assert await it.spoke(ROOM) == mark != ""
+    assert await it.claim_speech(ROOM, before="") == "taken"        # of two turns, still only one speaks
 
 
 async def test_of_two_that_thought_at_once_one_speaks(store):

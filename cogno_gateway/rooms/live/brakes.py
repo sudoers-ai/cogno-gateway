@@ -34,7 +34,7 @@ from typing import Any, Callable, Optional, Protocol, Tuple
 from uuid import uuid4
 
 from cogno_gateway.rooms._numbers import finite, whole
-from cogno_gateway.rooms.keys import ROOM, KeyFamily, RoomKeys
+from cogno_gateway.rooms.keys import ROOM, KeyFamily, RoomKeyError, RoomKeys, id_text
 from cogno_gateway.rooms.live.limits import DAY_S, HOUR_S, LiveLimits
 
 __all__ = [
@@ -271,8 +271,8 @@ class Brakes:
     """The brakes of every room of a deployment. ``marks`` is where they are kept, and ``None``, a host with
     no store, reads as one that is down. ``clock`` measures only what the store did not take.
 
-    Nothing here raises. ``where`` is always ``(tenant, channel, room)``, and an id that is missing is a brake
-    that cannot be read."""
+    Nothing here raises, but :meth:`name_line` when it is given no id. ``where`` is always
+    ``(tenant, channel, room)``, and an id of it that is missing is a brake that cannot be read."""
 
     def __init__(self, marks: "Optional[MarkStore]", *, keys: RoomKeys, families: LiveFamilies,
                  limits: LiveLimits, clock: "Callable[[], float]" = time.time) -> None:
@@ -414,9 +414,13 @@ class Brakes:
 
     async def name_line(self, where: Where, line_id: str) -> bool:
         """Say WHICH line went out, which is what an answer to it is recognised by. When this write fails the
-        claim stands, and nothing is continued."""
+        claim stands, and nothing is continued. An id that is blank or none names no line, and would erase the
+        claim: it is refused with :class:`~cogno_gateway.rooms.keys.RoomKeyError`, and nothing is written."""
+        named = id_text(line_id)
+        if not named.strip():
+            raise RoomKeyError("the id of the line is missing")
         try:
-            await self._store().put(self._key(self._families.spoke, where), line_id,
+            await self._store().put(self._key(self._families.spoke, where), named,
                                     ttl_s=self._limits.spoke_s)
             return True
         except Exception as exc:  # noqa: BLE001 — the claim is still there
