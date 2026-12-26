@@ -74,6 +74,14 @@ def test_the_name_of_the_bot_is_not_another_person():
     assert READER.calls_another("Verde, traz a pá?", OTHERS, ["Folha Verde"])        # and so is who has half of it
 
 
+@pytest.mark.parametrize("text, another", [
+    ("Folha, você regou, Zuleica?", True), ("Zuleica, você regou, Folha?", True), ("oi Folha, tudo certo, Ivonete", True),
+    ("Teobaldo, você traz a pá, Folha?", True), ("Folha, você regou?", False), ("que horas abre, Folha?", False),
+    ("Folha, bom dia, Folha", False)])
+def test_a_member_who_shares_the_bots_name_does_not_hide_the_others(text, another):
+    assert READER.calls_another(text, ["Folha Nunes", *OTHERS], NAMES) is another
+
+
 def test_a_display_name_is_letters_and_never_a_pattern():
     """Whatever somebody calls themselves: a pattern in a name matches nobody, and breaks nothing."""
     for label in (".*", "(", "[a-z]+", "(?:)", "\\", "a{9}", "^", "$|.", "\x00", "🌱", " ", ""):

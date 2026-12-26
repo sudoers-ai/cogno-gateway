@@ -133,7 +133,12 @@ class LineReader:
           «you» after it, or with a capital when it is no word that opens a sentence.
 
         A word for the whole room anywhere in the question undoes what the comma or the «you» of a known
-        name does not say. The name may be the BOT's: :meth:`calls_another` compares it."""
+        name does not say. The name may be the BOT's: :meth:`calls_another` compares them all."""
+        known, stranger = self._called(text, members)
+        return min(known) if known else stranger
+
+    def _called(self, text: Any, members: "Iterable[Any]") -> "tuple[set[str], str]":
+        """EVERY name each of the two readings of :meth:`addressed_to` finds."""
         line = self._flat(text)
         one_person = self.is_question(text) and not self._words.whole_room & set(_WORD.findall(line))
         called = {m.group(1) for m in (p.search(line) for p in self._called_first) if m is not None}
@@ -147,10 +152,7 @@ class LineReader:
             last = self._last_word.search(line)
             if last is not None and self._not_a_call.search(line, 0, last.start(1)) is None:
                 called.add(last.group(1))
-        known = called & self.name_words(members, first_only=True)
-        if known:
-            return min(known)
-        return self._stranger_called(text) if one_person else ""
+        return called & self.name_words(members, first_only=True), self._stranger_called(text) if one_person else ""
 
     def _stranger_called(self, text: Any) -> str:
         """A second word counts as part of the name only with its capital: «Maria Clara, você vem?», and not
@@ -164,10 +166,11 @@ class LineReader:
         return who
 
     def calls_another(self, text: Any, members: "Iterable[Any]", names: "Iterable[Any]" = ()) -> bool:
-        """Does the line call a PERSON by name, and not the bot? ``names`` are the ones the room's persona
-        answers to."""
-        who = self.addressed_to(text, members)
-        return bool(who) and who not in self.name_words((*names, *self._bot_words), first_only=True)
+        """Does the line call a PERSON by name? ``names`` are the ones the room's persona answers to. One name
+        that is not among them is enough, whoever else is called: a member who shares the bot's name does not
+        hide the others."""
+        known, stranger = self._called(text, members)
+        return bool({*known, stranger} - {""} - self.name_words((*names, *self._bot_words), first_only=True))
 
     def is_only_a_name(self, text: Any, names: "Iterable[Any]") -> bool:
         """Is one of these names all the text says?"""

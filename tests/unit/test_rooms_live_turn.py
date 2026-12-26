@@ -325,6 +325,14 @@ async def test_the_author_and_a_bot_are_not_somebody_else_the_line_calls():
     await quiet(other, "calls_another", "zuleica que horas abre o portão?", ran=1)
 
 
+async def test_a_member_who_shares_its_name_does_not_make_it_answer_for_another():
+    club = Club()
+    await club.write("reguei os vasos hoje", "12")
+    await club.buffer.append(*ROOM, RoomLine("m0", "13", "Folha Nunes", "eu também reguei", ts=club.clock()))
+    await quiet(club, "calls_another", "Folha, que horas vocês chegam, Zuleica?")
+    assert await club.speak("Folha, que horas abre o portão?")
+
+
 async def test_an_address_is_not_a_mention_and_its_own_name_is_not_another():
     for text in ("alguém sabe se escrevo para horta@example.org?", "Folha, que horas abre?", "Zumbi, abre hoje?"):
         assert await Club().speak(text), text
