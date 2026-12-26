@@ -377,6 +377,20 @@ async def test_a_brake_is_offered_until_the_store_answers_and_then_no_more():
     assert await ended.hushed(elsewhere) is False and len(marks) == 0        # what ended is not offered
 
 
+async def test_with_nothing_to_offer_no_brake_is_looked_at():
+    it, marks, _clock = await after_an_outage(["1"])
+    looked = []
+    real, it._unwritten.owed = it._unwritten.owed, lambda now: looked.append(now) or real(now)
+    for _ in range(4):
+        assert await it.hushed(ROOM) is False
+    assert len(looked) == 1 and len(marks) == 1
+    fresh = brakes(marks)
+    fresh._unwritten.owed = None                                   # it would raise, and the answer would be None
+    assert await fresh.hushed(ROOM) is False
+    it._unwritten.offered("a key that ended meanwhile", 5.0)
+    assert len(it._unwritten) == 1
+
+
 async def test_a_request_repeated_while_the_first_is_being_offered_is_offered_too():
     it, marks, clock = await after_an_outage(["1"])
     here, taken = ("club", "whatsapp", "1"), []

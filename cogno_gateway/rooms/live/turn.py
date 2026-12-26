@@ -507,7 +507,8 @@ class Unasked:
             return []
         return await _step("older_lines", REASON_HISTORY_UNREADABLE, read_room_history, self._buffer,
                            tenant_id=where[0], channel=where[1], group_id=where[2],
-                           keep_history=group.keep_history, before=before, limits=self._history, row=self._row)
+                           keep_history=group.keep_history, before=before, limits=self._history,
+                           row=self._row)
 
     # ── step 8 ───────────────────────────────────────────────────────────────────────────────────
     async def _reply(self, plan: _Plan, run: "Callable[[GroupTurn, str], Awaitable[Any]]") -> Any:

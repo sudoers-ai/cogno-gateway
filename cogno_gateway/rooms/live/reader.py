@@ -152,7 +152,8 @@ class LineReader:
             last = self._last_word.search(line)
             if last is not None and self._not_a_call.search(line, 0, last.start(1)) is None:
                 called.add(last.group(1))
-        return called & self.name_words(members, first_only=True), self._stranger_called(text) if one_person else ""
+        stranger = self._stranger_called(text) if one_person else ""
+        return called & self.name_words(members, first_only=True), stranger
 
     def _stranger_called(self, text: Any) -> str:
         """A second word counts as part of the name only with its capital: «Maria Clara, você vem?», and not

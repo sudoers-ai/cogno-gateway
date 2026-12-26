@@ -717,9 +717,9 @@ async def room_history(buffer: object, *, tenant_id: str, channel: str, group_id
         return []
 
 
-async def read_room_history(buffer: object, *, tenant_id: str, channel: str, group_id: str, keep_history: bool,
-                            before: float, limits: HistoryReadLimits, row: "Callable[[RoomLine], str]",
-                            bot_only: bool = False) -> "list[RoomLine]":
+async def read_room_history(buffer: object, *, tenant_id: str, channel: str, group_id: str,
+                            keep_history: bool, before: float, limits: HistoryReadLimits,
+                            row: "Callable[[RoomLine], str]", bot_only: bool = False) -> "list[RoomLine]":
     """:func:`room_history` for a caller that must tell a store that failed from a room with no past: whatever
     fails here is raised. A refusal is still ``[]``."""
     if not isinstance(buffer, KeepingRoomBuffer) or keep_history is not True or not buffer.keeping():
