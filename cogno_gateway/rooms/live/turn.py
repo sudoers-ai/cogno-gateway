@@ -49,7 +49,7 @@ from cogno_gateway.groups.door import GroupTurn, engage_session_id, room_is_open
 from cogno_gateway.rooms._numbers import finite
 from cogno_gateway.rooms.buffer import RoomBuffer, RoomLine, bot_message_id
 from cogno_gateway.rooms.helpers import record_bot_send, strip_speaker_label
-from cogno_gateway.rooms.history import HistoryReadLimits, KeepingRoomBuffer, room_history
+from cogno_gateway.rooms.history import HistoryReadLimits, KeepingRoomBuffer, read_room_history
 from cogno_gateway.rooms.keys import RoomKeyError, channel_name, id_text
 from cogno_gateway.rooms.live.brakes import (
     SLOT_DAILY_CAP,
@@ -110,7 +110,7 @@ REASON_NOT_SAYABLE = "turn_not_sayable"             #: the turn stopped in a way
 REASON_EMPTY = "empty"
 REASON_CHOSE_SILENCE = "chose_silence"              #: the model said that it says nothing
 REASON_NAMES = "names_somebody"
-REASON_HISTORY_UNREADABLE = "history_unreadable"    #: whether it repeats the bot cannot be told
+REASON_HISTORY_UNREADABLE = "history_unreadable"    #: the older conversation, or whether it repeats the bot
 REASON_REPEAT = "repeats_the_bot"
 REASON_BOT_SPOKE = "bot_spoke_meanwhile"
 REASON_SEND_FAILED = "send_failed"
@@ -233,7 +233,7 @@ class Unasked:
     * ``quiet_hours(tenant_id, channel, room, now)`` — is this an hour to be quiet in, by the clock of whoever
       lives there? Only the literal ``False`` is no. ``None`` says that there are no such hours;
     * ``history`` and ``row`` — how much of a room's older conversation a turn reads, for a buffer that keeps
-      one (:func:`~cogno_gateway.rooms.history.room_history`); ``None`` for a host with no long store;
+      one (:func:`~cogno_gateway.rooms.history.read_room_history`); ``None`` for a host with no long store;
     * ``repeats(text, bot_lines)`` — does the text say again what one of these lines said
       (:func:`~cogno_gateway.rooms.history.repeats_a_bot_line`)? Only the literal ``False`` is no;
     * ``sayable_stops`` — how a turn stops when its reply is meant to be read. Any other way is silence, and
@@ -503,9 +503,9 @@ class Unasked:
     async def _older_lines(self, where: Where, group: Any, *, before: float) -> "list[RoomLine]":
         if self._history is None or self._row is None:
             return []
-        return await room_history(self._buffer, tenant_id=where[0], channel=where[1], group_id=where[2],
-                                  keep_history=group.keep_history, before=before, limits=self._history,
-                                  row=self._row)
+        return await _step("older_lines", REASON_HISTORY_UNREADABLE, read_room_history, self._buffer,
+                           tenant_id=where[0], channel=where[1], group_id=where[2],
+                           keep_history=group.keep_history, before=before, limits=self._history, row=self._row)
 
     # ── step 8 ───────────────────────────────────────────────────────────────────────────────────
     async def _reply(self, plan: _Plan, run: "Callable[[GroupTurn, str], Awaitable[Any]]") -> Any:
@@ -577,8 +577,8 @@ class Unasked:
             raise _Quiet(REASON_REPEAT)
 
     async def _bot_lines(self, plan: _Plan) -> "list[RoomLine]":
-        """What the bot said here before, out of the long store. Unlike the conversation a turn reads, this
-        one does not turn a store that failed into «nothing»: the answer decides whether something is said."""
+        """What the bot said here before, out of the long store. A store that failed is not «nothing»: the
+        answer decides whether something is said."""
         kept = self._buffer
         if self._history is None or not isinstance(kept, KeepingRoomBuffer) \
                 or plan.turn.group.keep_history is not True or not kept.keeping():

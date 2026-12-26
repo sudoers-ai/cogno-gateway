@@ -131,6 +131,28 @@ async def test_a_question_left_in_the_air_is_picked_up_with_the_older_lines():
     assert [ln.text for ln in turn.room_lines] == [QUESTION]
 
 
+@pytest.mark.parametrize("change", ["the store", "the row"])
+@pytest.mark.parametrize("text", [QUESTION, CHAT], ids=["a question", "a conversation"])
+async def test_an_older_conversation_that_cannot_be_read_runs_no_turn(change, text, caplog):
+    club = Club()
+    await club.lively()
+    club.clock.now += 60
+    if change == "the store":
+        club.history.read_room = aboom
+    else:
+        club.wire(row=boom)
+        club.history.read_room = lambda *args, **more: _one_line(club)
+    with caplog.at_level(logging.DEBUG):
+        await quiet(club, "history_unreadable", text)
+    assert [r.getMessage() for r in caplog.records] == [
+        "event=group_engage_step_failed op=older_lines error=RuntimeError",
+        "event=group_engage_silent reason=history_unreadable stop=none"]
+
+
+async def _one_line(club):
+    return [RoomLine("m0", "13", "Ivonete Brás", "a horta fechou", ts=club.clock() - 5000)]
+
+
 async def test_a_host_with_no_long_store_reads_none():
     club = Club()
     await club.write("a horta fechou", "13")
