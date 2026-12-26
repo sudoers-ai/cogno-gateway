@@ -540,7 +540,7 @@ async def test_one_mark_that_cannot_be_read_is_enough(read, when):
     if when == "before the turn":
         await during()
         await quiet(club, "store_down")
-    elif read in ("hushed", "sad"):                       # the two that are read again before the send
+    elif read != "spoke":                                 # the three that are read again before the send
         club.during = during
         await quiet(club, "store_down", ran=1)
 
@@ -1056,7 +1056,8 @@ async def test_a_room_that_keeps_no_history_is_compared_with_its_own_lines():
 # ── while it was thinking ─────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("event, reason", [
     ("it answered a call", "bot_spoke_meanwhile"), ("another turn spoke", "bot_spoke_meanwhile"),
-    ("a request", "hushed"), ("sad news", "sad_news"), ("the store broke", "store_down"),
+    ("the team wrote", "team_active"), ("a request", "hushed"), ("sad news", "sad_news"),
+    ("the store broke", "store_down"),
     ("the buffer broke", "room_unreadable")])
 async def test_what_happened_meanwhile(event, reason):
     club = Club()
@@ -1067,6 +1068,8 @@ async def test_what_happened_meanwhile(event, reason):
             await club.bot_says("Às oito no domingo.", "c1")
         elif event == "another turn spoke":
             await club.brakes.claim_speech(ROOM, before="")
+        elif event == "the team wrote":
+            await club.hear("abre às oito hoje", "13", team=True)
         elif event == "a request":
             await club.hear(STOP, "12")
         elif event == "sad news":

@@ -23,8 +23,9 @@ brake off. An answer to the question the bot itself had just asked does not wait
 7. a slot: the interval, the day, the hour. From here on an attempt was spent;
 8. the host's turn, for at most ``turn_limit_s``;
 9. what came back can be said: the turn completed, the text is not empty and stops at its first question, it
-   names nobody unless it answers a question, it repeats nothing, and meanwhile nobody asked for silence,
-   nobody told sad news and the bot said nothing else. Then the word is claimed, and then it is sent.
+   names nobody unless it answers a question, it repeats nothing, and meanwhile the bot said nothing else.
+   Then the word is claimed; nobody of the team wrote meanwhile, nobody asked for silence and nobody told
+   sad news; and then it is sent.
 
 :meth:`Unasked.hear` is the other half: call it for EVERY line of a known member, before anything else is done
 with it. It is what leaves the marks step 4 reads, in a room whose own switch is off too.
@@ -604,7 +605,8 @@ class Unasked:
         claim = await self._brakes.claim_speech(where, before=plan.spoke)
         if claim != SPEECH_CLAIMED:
             raise _Quiet(REASON_BOT_SPOKE if claim == SPEECH_TAKEN else STORE_DOWN)
-        # Asked, or told, while this one was thinking.
+        # Written by the team, asked, or told, while this one was thinking.
+        self._must_be_off(await self._brakes.team_active(where), REASON_TEAM_ACTIVE)
         self._must_be_off(await self._brakes.hushed(where), REASON_HUSHED)
         self._must_be_off(await self._brakes.sad(where), REASON_SAD_NEWS)
         sent = await _step("say", REASON_SEND_FAILED, say, text)
