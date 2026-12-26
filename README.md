@@ -387,6 +387,83 @@ of a room for as many days as you say. **A message somebody deletes in the chat 
 the deletion. That, how long a redelivery is recognised, and what your own table needs are in
 [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#9-what-a-room-remembers).
 
+### Speaking in a room without being called
+
+`cogno_gateway.rooms.live` decides whether a bot may answer a line nobody addressed to it, and stays silent whenever it
+cannot tell. The switch, the ceilings and the quiet hours are yours: none has a default.
+
+```python
+import asyncio
+import time
+import unicodedata
+from types import SimpleNamespace
+
+from cogno_gateway import InboundMessage, SendResult
+from cogno_gateway.groups.registry import Group
+from cogno_gateway.rooms.buffer import InMemoryRoomBuffer, RoomLimits, RoomLine
+from cogno_gateway.rooms.keys import RoomKeys
+from cogno_gateway.rooms.live.brakes import Brakes, InMemoryMarks, LiveFamilies
+from cogno_gateway.rooms.live.limits import LiveLimits
+from cogno_gateway.rooms.live.modes import Faces
+from cogno_gateway.rooms.live.portuguese import PORTUGUESE
+from cogno_gateway.rooms.live.reader import LineReader
+from cogno_gateway.rooms.live.turn import Unasked
+
+families = LiveFamilies.under("room")
+keys = RoomKeys(room_prefix="room", private_prefix="dm", families=families.table())
+limits = LiveLimits(daily_cap=4, hourly_cap=1, interval_s=1800, min_chars=12, window_s=600, lively_lines=4,
+                    lively_people=3, open_question_from_s=600, open_question_until_s=3600, spoke_s=7200,
+                    team_quiet_s=900, hush_s=86400, sad_s=7200, turn_limit_s=30, cancel_grace_s=5,
+                    clock_skew_s=5)
+
+
+def fold(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
+
+
+async def main() -> None:
+    async def faces(tenant_id: str, persona_id: str) -> Faces:
+        return Faces(answering=True, asking=False)
+
+    async def names(tenant_id: str, persona_id: str) -> "list[str]":
+        return ["Guide"]
+
+    async def run(turn, session_id):                 # your turn: the model, the room's lock, the cost
+        return SimpleNamespace(reply="Às sete.", stop_reason="completed", persona_id=turn.persona_id)
+
+    async def say(text: str) -> SendResult:          # your adapter
+        print("bot:", text)
+        return SendResult(ok=True, message_ids=["m2"])
+
+    buffer = InMemoryRoomBuffer(keys=keys, limits=RoomLimits(
+        lines=12, lines_ttl_s=3600, line_chars=500, bot_ids=1000, bot_ids_ttl_s=86400, offtopic_hits=3,
+        offtopic_window_s=600, mute_ttl_s=1800, slot_chars=1000))
+    unasked = Unasked(
+        brakes=Brakes(InMemoryMarks(max_keys=10_000), keys=keys, families=families, limits=limits),
+        buffer=buffer, reader=LineReader(PORTUGUESE, fold=fold, bot_words=()), faces=faces, bot_names=names,
+        session_prefix=lambda tenant, channel, room: f"{tenant}:{channel}:g:{room}:", quiet_hours=None,
+        history=None, row=None, repeats=lambda text, lines: False, sayable_stops=("completed",),
+        known_stops=(), bot_label="guide")
+    room = Group(tenant_id="acme", group_id="-1001", enabled=True, persona_id="GUIDE", daily_budget_set=True,
+                 daily_budget_brl=5.0, chatty=True)
+
+    async def arrived(message_id: str, text: str) -> None:
+        msg = InboundMessage(channel="telegram", sender="-1001", conversation_id="-1001", author="u1",
+                             message_id=message_id, text=text)
+        line = RoomLine(message_id, "u1", "Ana", text, ts=time.time())
+        given = dict(tenant_id="acme", group=room, msg=msg, line=line, enabled=True)
+        await unasked.hear(**given, team=False)
+        await buffer.append("acme", "telegram", "-1001", line)
+        print(await unasked.speak(**given, run=run, say=say))
+
+    await arrived("m1", "alguém sabe a que horas abre?")     # Outcome(mode='question', ...)
+    await arrived("m3", "e onde fica a entrada mesmo?")      # Outcome(reason='interval', ...)
+    await arrived("m4", "robô, para de se meter")            # Outcome(reason='hushed', ...)
+
+
+asyncio.run(main())
+```
+
 ## The rooms of a tenant, and the door of each one
 
 The adapters say which room a message came from and who wrote it. `cogno_gateway.groups` holds what decides,

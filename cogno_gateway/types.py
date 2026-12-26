@@ -441,15 +441,18 @@ class InboundMessage:
     #   the LIDs (``<digits>@lid``) this message @-mentions, verbatim from Evolution
     #   ``data.contextInfo.mentionedJid`` (a WhatsApp mention is by LID, not by phone). A host
     #   matches them against the bot's own LID to decide ``mentions_bot`` itself, which the pure
-    #   parser cannot. ``()`` = the message mentions nobody. Meaningful only in a group; reserved
-    #   like the fields above (hidden from ``repr`` at its default, see ``_GROUP_FIELDS``).
+    #   parser cannot. On Telegram, the ids of the OTHER people a ``text_mention`` marks (somebody
+    #   with no ``@username``); an ``@username`` carries no id and stays in the text. ``()`` = no id
+    #   came. Meaningful only in a group; reserved like the fields above (hidden from ``repr`` at
+    #   its default, see ``_GROUP_FIELDS``).
     reply_to_bot: bool = field(default=False, kw_only=True)
     #   the message replies to one of this bot's own messages. Meaningful only in a group.
     #   Telegram fills it at parse (it carries the quoted message's author); Evolution cannot —
     #   its parser is pure and the quote carries only an id — so there it stays False and the HOST
     #   decides it from ``reply_to_message_id`` against the room's buffer.
     reply_to_message_id: str = field(default="", kw_only=True)
-    #   the provider id of the message this one QUOTES (Evolution `data.contextInfo.stanzaId`),
+    #   the provider id of the message this one QUOTES (Evolution `data.contextInfo.stanzaId`,
+    #   Telegram `reply_to_message.message_id`),
     #   exposed so a host can decide ``reply_to_bot`` itself: the room's buffer already holds the
     #   bot's own sends under `bot:<id>`, so a reply whose quoted id is one of them called the bot.
     #   "" = this message quotes nothing. Meaningful only in a group; the pure parser never acts on

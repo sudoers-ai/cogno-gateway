@@ -82,6 +82,7 @@ __all__ = [
     "keep_dropped_author",
     "line_from_room",
     "masked_text",
+    "read_room_history",
     "repeats_a_bot_line",
     "room_history",
     "room_history_status",
@@ -707,25 +708,35 @@ async def room_history(buffer: object, *, tenant_id: str, channel: str, group_id
 
     ``bot_only=True`` reads the bot's own lines, for :func:`repeats_a_bot_line`: they have no ceiling of
     characters, because no model reads them."""
-    if not isinstance(buffer, KeepingRoomBuffer) or keep_history is not True or not buffer.keeping():
-        return []
-    days = limits.bot_days if bot_only else limits.days
     try:
-        lines = list(await buffer.history.read_room(
-            id_text(tenant_id), channel_name(channel), id_text(group_id), since=float(before) - days * _DAY_S,
-            before=float(before), limit=limits.bot_lines if bot_only else limits.lines, bot_only=bot_only))
-        if bot_only:
-            return lines
-        kept: "list[RoomLine]" = []
-        size = 0
-        for line in reversed(lines):                  # the newest first: they win the ceiling
-            size += len(row(line)) + 1                # the row as it is drawn, and its line break
-            if size > limits.chars:
-                break
-            kept.append(line)
+        return await read_room_history(buffer, tenant_id=tenant_id, channel=channel, group_id=group_id,
+                                       keep_history=keep_history, before=before, limits=limits, row=row,
+                                       bot_only=bot_only)
     except Exception as exc:  # noqa: BLE001 — a history that cannot be read is no history
         log.warning("event=group_history_read_failed op=read error=%s", type(exc).__name__)
         return []
+
+
+async def read_room_history(buffer: object, *, tenant_id: str, channel: str, group_id: str,
+                            keep_history: bool, before: float, limits: HistoryReadLimits,
+                            row: "Callable[[RoomLine], str]", bot_only: bool = False) -> "list[RoomLine]":
+    """:func:`room_history` for a caller that must tell a store that failed from a room with no past: whatever
+    fails here is raised. A refusal is still ``[]``."""
+    if not isinstance(buffer, KeepingRoomBuffer) or keep_history is not True or not buffer.keeping():
+        return []
+    days = limits.bot_days if bot_only else limits.days
+    lines = list(await buffer.history.read_room(
+        id_text(tenant_id), channel_name(channel), id_text(group_id), since=float(before) - days * _DAY_S,
+        before=float(before), limit=limits.bot_lines if bot_only else limits.lines, bot_only=bot_only))
+    if bot_only:
+        return lines
+    kept: "list[RoomLine]" = []
+    size = 0
+    for line in reversed(lines):                      # the newest first: they win the ceiling
+        size += len(row(line)) + 1                    # the row as it is drawn, and its line break
+        if size > limits.chars:
+            break
+        kept.append(line)
     kept.reverse()
     return kept
 

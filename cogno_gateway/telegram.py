@@ -557,14 +557,25 @@ class TelegramChannel:
             text, entities = message.get("text"), message.get("entities")
         else:
             text, entities = message.get("caption"), message.get("caption_entities")
+        quoted = message.get("reply_to_message") or {}
         return {
             "conversation_id": str(chat.get("id", "")),
             "author": str(author),
             "author_is_bot": sender.get("is_bot") is True,
             "mentions_bot": self._mentions_bot(text, entities),
-            "reply_to_bot": self._is_this_bot(
-                (message.get("reply_to_message") or {}).get("from")),
+            "mentioned_ids": self._marked_people(entities),
+            "reply_to_bot": self._is_this_bot(quoted.get("from")),
+            "reply_to_message_id": str(quoted.get("message_id") or ""),
         }
+
+    def _marked_people(self, entities: Any) -> "tuple[str, ...]":
+        """The ids of the users, other than this bot, that a ``text_mention`` entity marks: people with no
+        ``@username``, whose mention shows no ``@`` in the text. A mention by ``@username`` carries no id."""
+        if not isinstance(entities, list):
+            return ()
+        users = [e.get("user") for e in entities if isinstance(e, dict) and e.get("type") == "text_mention"]
+        return tuple(str(u["id"]) for u in users
+                     if isinstance(u, dict) and u.get("id") and not self._is_this_bot(u))
 
     def _is_this_bot(self, user: Any) -> bool:
         """Is ``user`` (a Bot API ``User``) this bot? By id when the token carries one; by the

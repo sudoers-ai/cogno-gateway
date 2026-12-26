@@ -10,7 +10,9 @@ group shape drops at parse exactly as before: message, button tap and reaction, 
 * ``author`` set to the member's ``from.id``, kept apart from the room;
 * ``mentions_bot`` read from the ``entities`` (or ``caption_entities``), whose offsets are in
   UTF-16 code units, not Python code points;
-* ``reply_to_bot`` true when the message replies to one of this bot's messages;
+* ``reply_to_bot`` true when the message replies to one of this bot's messages, and
+  ``reply_to_message_id`` the message it replies to, whoever wrote it;
+* ``mentioned_ids`` the people a ``text_mention`` marks, who have no ``@username`` to be read in the text;
 * ``author_is_bot`` true when Telegram says the author is a bot.
 
 Still dropped with the switch on: a group button tap or reaction (Phase 1 sends no buttons), a
@@ -283,7 +285,7 @@ def test_a_reply_to_this_bots_message_is_marked(replied, expected):
         "e para sábado?", reply_to_message={"message_id": 56, "text": "anterior",
                                             "from": replied}))
     assert msg.reply_to_bot is expected
-    assert msg.reply_to == "anterior"
+    assert msg.reply_to == "anterior" and msg.reply_to_message_id == "56"
 
 
 def test_a_token_without_a_numeric_id_falls_back_to_the_bots_handle():
@@ -296,8 +298,30 @@ def test_a_token_without_a_numeric_id_falls_back_to_the_bots_handle():
     assert _on(token="BOT123").parse_inbound(payload).reply_to_bot is False
 
 
-def test_no_reply_is_no_reply_to_the_bot():
-    assert _on().parse_inbound(_group_msg()).reply_to_bot is False
+@pytest.mark.parametrize("quoted", [None, {}, {"message_id": None}], ids=["none", "empty", "no_id"])
+def test_no_reply_is_no_reply_to_the_bot(quoted):
+    for msg in (_on().parse_inbound(_group_msg()), _on().parse_inbound(_group_msg(reply_to_message=quoted))):
+        assert msg.reply_to_bot is False and msg.reply_to_message_id == ""
+
+
+# ── the people a line marks ───────────────────────────────────────────────────────────────
+
+def _marks(*users) -> list:
+    return [{"type": "text_mention", "offset": 0, "length": 4, "user": user} for user in users]
+
+
+@pytest.mark.parametrize("entities, ids", [
+    (_marks({"id": OTHER_MEMBER, "is_bot": False}, {"id": 5550003, "is_bot": False}), ("5550002", "5550003")),
+    (_marks({"id": BOT_ID, "is_bot": True}), ()),
+    (_marks(None, "x", {}, {"id": None}), ()),
+    ([None, "x", {"type": "mention", "offset": 0, "length": 4, "user": {"id": OTHER_MEMBER}}], ()),
+    ("x", ()), (None, ())], ids=["two_members", "this_bot", "malformed", "by_username", "text", "none"])
+def test_a_member_marked_without_an_at_sign_is_carried_by_id(entities, ids):
+    msg = _on().parse_inbound(_group_msg("Nair e Olga, vocês vão?", entities=entities))
+    assert msg.mentioned_ids == ids
+    photo = _group_msg(photo=[{"file_id": "F"}], caption="Nair e Olga, olhem", caption_entities=entities)
+    del photo["message"]["text"]
+    assert _on().parse_inbound(photo).mentioned_ids == ids
 
 
 # ── the reply goes back threaded to the message that called the bot ───────────────────────

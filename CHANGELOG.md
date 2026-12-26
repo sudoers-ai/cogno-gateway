@@ -31,6 +31,24 @@
   it out: the widget is open.
 
 ### Added
+- **`cogno_gateway.rooms.live`: a bot that may speak in a group room without being called, and when it does not.**
+  Import each module by its path. New log events in `LOGGING.md`, none with a room, a person or a text in it.
+  - `turn`: `Unasked.hear` leaves the marks of every line (the team wrote, somebody asked for silence, somebody told
+    sad news) and `Unasked.speak` offers one line to the room's persona. It returns an `Outcome`: the mode it spoke in,
+    or one reason out of the closed `REASONS`. It never raises, and whatever cannot be read is silence. It goes on once
+    with an answer to its own question, however slowly the answers come.
+  - `brakes`: the interval, the caps of the day and of the hour and the marks of a room, by tenant, channel and room,
+    over Redis or in one bounded process. Every count is written together with its end, and of two turns that thought
+    at the same time one speaks. A request to stop that the store did not take is offered to it again, for what is
+    left, once it answers.
+  - `modes` and `reader`: is there a reason to speak, and what a line says, by closed lists and no model. `words` is the
+    shape of a language and `portuguese` the one that ships.
+  - `limits`: every ceiling, none with a default.
+- **`rooms.history.read_room_history`: `room_history` for a caller that must know that the store failed.** It raises
+  what `room_history` answers with `[]`.
+- **Telegram fills `InboundMessage.reply_to_message_id` and `mentioned_ids` in a group.** The first is the message a
+  line answers, whoever wrote it; the second the ids of the other people a `text_mention` marks, who have no
+  `@username`. Both were empty on this channel, so a host that reads them now acts on a Telegram room too.
 - **`cogno_gateway.relay`: messages to people who did not just write, and the people who answer in the
   agent's place.** Imported by its path (`from cogno_gateway.relay.handoff import HumanRelay`); no new
   dependency, and what loosens a rule is an option with a name.

@@ -35,6 +35,7 @@ from cogno_gateway.rooms.history import (
     line_from_room,
     masked_text,
     repeats_a_bot_line,
+    read_room_history,
     room_history,
     room_history_status,
     set_room_history,
@@ -649,6 +650,12 @@ async def test_the_older_conversation_and_its_ceilings(caplog):
     w.on = True
     assert await read(row=lambda line: 1 / 0) == []
     assert "event=group_history_read_failed op=read error=ZeroDivisionError" in caplog.text
+    where = dict(tenant_id="acme", channel="telegram", group_id="r1", before=now, limits=READ)
+    caplog.clear()
+    with pytest.raises(ZeroDivisionError):
+        await read_room_history(w.buf, keep_history=True, row=lambda line: 1 / 0, **where)
+    assert await read_room_history(w.buf, keep_history=None, row=lambda line: 1 / 0, **where) == []
+    assert caplog.records == []
     assert await read(row=lambda line: line.text if line.message_id == "m5" else None) == []   # and not half of it
 
 
