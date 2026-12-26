@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cogno_gateway import ChannelConfig, TelegramChannel
 from cogno_gateway.rooms.buffer import RoomLine
 from cogno_gateway.rooms.history import repeats_a_bot_line
 from cogno_gateway.rooms.live import turn as module
@@ -231,6 +232,35 @@ async def test_a_line_that_is_not_for_it(text, reason):
     await club.write("reguei os vasos hoje", "12")
     await quiet(club, reason, text)
     assert club.marks() == {}
+
+
+TO_ZULEICA = {"id": 12, "is_bot": False, "first_name": "Zuleica"}
+
+
+@pytest.mark.parametrize("more, outcome", [
+    ({}, "question"),
+    ({"reply_to_message": {"message_id": 49, "from": TO_ZULEICA, "text": "vou regar mais tarde"}},
+     "replies_to_member"),
+    ({"reply_to_message": {"message_id": 49, "from": TO_ZULEICA, "voice": {"file_id": "x"}}}, "replies_to_member"),
+    ({"reply_to_message": {"message_id": 49, "from": {"id": 123, "is_bot": True}, "text": "Às sete."}}, "question"),
+    ({"entities": [{"type": "text_mention", "offset": 14, "length": 7, "user": TO_ZULEICA}]}, "mentions_someone"),
+    ({"entities": [{"type": "text_mention", "offset": 0, "length": 3, "user": {"id": 123, "is_bot": True}}]},
+     "calls_the_bot")],
+    ids=["to nobody", "a reply", "a reply to a voice note", "a reply to the bot", "a mark", "a mark of the bot"])
+async def test_a_line_for_another_member_as_telegram_tells_it(more, outcome):
+    """The payload is read by the package's own adapter. A member with no «@username» is marked with no «@»."""
+    channel = TelegramChannel(ChannelConfig(token="123:x", secret="s", accept_groups=True, bot_username="@folha_bot"))
+    msg = channel.parse_inbound({"update_id": 1, "message": {
+        "message_id": 50, "chat": {"id": -100777, "type": "supergroup"}, "text": "que horas vem a Zuleica amanhã?",
+        "from": {"id": 11, "is_bot": False, "first_name": "Norberto"}, **more}})
+    club = Club()
+    room = ("club", "telegram", "-100777")
+    group = club.row(group_id=room[2], provider="telegram", trigger="mention")
+    await club.buffer.append(*room, RoomLine("49", "12", "Zuleica Prado", "vou regar mais tarde", ts=club.clock() - 9))
+    out = await club.unasked.speak(
+        tenant_id="club", group=group, msg=msg, enabled=True, run=club.run, say=club.say,
+        line=RoomLine("50", "11", "Norberto Quina", msg.text, ts=club.clock()))
+    assert (out.mode or out.reason) == outcome and len(club.said) == (outcome == "question")
 
 
 async def test_the_author_and_a_bot_are_not_somebody_else_the_line_calls():
