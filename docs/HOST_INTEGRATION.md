@@ -104,8 +104,8 @@ Cloud adapter drops a message whose object carries a `group_id` (every kind; sin
 | `author` | `""` | the member who wrote it; `""` = the sender wrote it |
 | `mentions_bot` | `False` | the text @-mentions this bot (meaningful only in a group) |
 | `reply_to_bot` | `False` | it replies to one of this bot's messages (only in a group) |
-| `reply_to_message_id` | `""` | the provider id this message QUOTES (Evolution `data.contextInfo.stanzaId`), exposed so a host can decide `reply_to_bot` itself (since 0.1.9) |
-| `mentioned_ids` | `()` | the LIDs this message @-mentions (Evolution `data.contextInfo.mentionedJid`), exposed so a host can decide `mentions_bot` against the bot's own LID (since 0.1.10) |
+| `reply_to_message_id` | `""` | the provider id this message QUOTES (Evolution `data.contextInfo.stanzaId`, Telegram `reply_to_message.message_id`), exposed so a host can decide `reply_to_bot` itself (since 0.1.9) |
+| `mentioned_ids` | `()` | the LIDs this message @-mentions (Evolution `data.contextInfo.mentionedJid`), exposed so a host can decide `mentions_bot` against the bot's own LID (since 0.1.10); on Telegram, the ids of the OTHER people a `text_mention` marks |
 | `author_is_bot` | `False` | the author is a bot |
 | `membership` | `None` | set only on a `MessageKind.MEMBERSHIP` message: THIS bot joined or left the room (0.1.6) |
 
@@ -126,6 +126,8 @@ without the `@`, any case). The default, `False`, is 0.1.3 byte for byte. With i
 | `author_is_bot` | `from.is_bot` — Telegram can deliver another bot's messages to a bot with privacy mode off |
 | `mentions_bot` | an entity calls THIS bot: `mention` `@your_bot`, `text_mention` of the bot's user, or `bot_command` `/cmd@your_bot`, read from `entities` or `caption_entities`. Offsets are UTF-16 code units. The text alone is never read. No `bot_username` → never |
 | `reply_to_bot` | `reply_to_message.from` is this bot: by the id in the token's prefix, or, when the token has none, by the handle on a user marked `is_bot` |
+| `reply_to_message_id` | `reply_to_message.message_id`, whoever wrote that message; `""` when it answers none |
+| `mentioned_ids` | the user ids of the `text_mention` entities, without this bot's: members with no `@username`, whose mention shows no `@` in the text. A `mention` by `@username` carries no id and is only in the text |
 
 `sender` is the room on purpose: Telegram numbers messages per chat, so deduplicating on
 `(sender, message_id)` stays correct, and a reply sent to `sender` goes to the room. Resolve the
