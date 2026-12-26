@@ -171,7 +171,8 @@ class Outcome:
 @dataclass(frozen=True)
 class Heard:
     """What one line left in the room. ``None``: it says nothing of the kind. ``True``: the store holds the
-    mark. ``False``: the store did not take it, and only this process knows, so ask again when it answers."""
+    mark. ``False``: the store did not take it, and only this process knows, until it reads a brake again and
+    the store answers (:mod:`~cogno_gateway.rooms.live.brakes` says what stays open until then)."""
 
     team: "Optional[bool]" = None
     sad: "Optional[bool]" = None

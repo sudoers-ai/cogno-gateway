@@ -790,6 +790,21 @@ async def test_a_mark_only_this_process_knows(caplog):
     await quiet(club, "hushed")
 
 
+async def test_a_request_heard_while_the_store_was_down_reaches_the_other_processes():
+    club = Club()
+    club.redis.fail = True
+    assert (await club.hear(STOP)).hush is False
+    club.redis.fail = False
+    club.clock.now += 60
+    await quiet(club, "hushed")                                    # the first line this one considers tells the store
+    restarted = Club(redis=club.redis)
+    await quiet(restarted, "hushed")
+    club.clock.now += LIVE.hush_s - 61
+    await quiet(restarted, "hushed")
+    club.clock.now += 1
+    assert await restarted.speak(QUESTION)
+
+
 async def test_a_row_that_cannot_be_read_does_not_lose_the_request(caplog):
     club = Club()
 

@@ -313,19 +313,103 @@ async def test_with_no_store_every_brake_is_on(marks, error, caplog):
 
 @pytest.mark.parametrize("note, read, span", QUIET)
 async def test_a_brake_the_store_did_not_take_is_kept_for_its_whole_span(note, read, span):
-    """The store fails once and is back at once: it knows nothing of the request, and this process does."""
+    """The store fails once and is back at once: it knows nothing of the request, and this process does. The
+    first read tells the store, for what is left."""
     clock = Clock()
     marks = InMemoryMarks(max_keys=9, clock=clock)
     it = brakes(marks, clock)
     it._marks = Broken()
     assert await getattr(it, note)(ROOM) is False
-    it._marks = marks
-    assert await getattr(it, read)(ROOM) is True and len(marks) == 0
+    it._marks, other = marks, brakes(marks, clock)
+    assert len(marks) == 0 and await getattr(other, read)(ROOM) is False     # nobody told it yet
+    clock.now += 7.5
     assert await getattr(it, read)(("club", "whatsapp", "room-778")) is False
-    clock.now += span - 1
-    assert await getattr(it, read)(ROOM) is True
-    clock.now += 1
-    assert await getattr(it, read)(ROOM) is False
+    assert len(marks) == 1 and await getattr(it, read)(ROOM) is True
+    clock.now += span - 8.5
+    assert await getattr(it, read)(ROOM) is True and await getattr(other, read)(ROOM) is True
+    clock.now += 1.5                                               # the store counts whole seconds: up, not down
+    assert await getattr(it, read)(ROOM) is False and await getattr(other, read)(ROOM) is False
+
+
+async def after_an_outage(rooms):
+    """A process that was asked for silence in these rooms while the store was down, and the store it is back to."""
+    clock = Clock()
+    marks = InMemoryMarks(max_keys=99, clock=clock)
+    it = brakes(Broken(), clock)
+    for room in rooms:
+        assert await it.note_hush(("club", "whatsapp", room)) is False
+    it._marks = marks
+    return it, marks, clock
+
+
+async def test_what_the_store_already_holds_is_never_made_shorter():
+    it, marks, clock = await after_an_outage(["1"])
+    clock.now += 60
+    other = brakes(marks, clock)
+    assert await other.note_hush(("club", "whatsapp", "1")) is True          # asked again, and to another process
+    assert await it.hushed(("club", "whatsapp", "2")) is False
+    clock.now += LIVE.hush_s - 1
+    assert await other.hushed(("club", "whatsapp", "1")) is True
+    assert await it.hushed(("club", "whatsapp", "1")) is True
+
+
+async def test_a_brake_is_offered_until_the_store_answers_and_then_no_more():
+    it, marks, clock = await after_an_outage(["1", "2", "3"])
+    asked = []
+
+    class Counting(Broken):
+        def __getattr__(self, name):
+            asked.append(name)
+            return super().__getattr__(name)
+
+    first, second, elsewhere = [("club", "whatsapp", room) for room in ("1", "2", "9")]
+    it._marks = Counting()                                         # down: one try per read, and nothing is lost
+    assert await it.hushed(elsewhere) is None and await it.hushed(first) is True and asked == ["take"] * 2
+    it._marks, asked[:] = Counting(marks, after=1), []             # it takes one and is down again
+    assert await it.hushed(first) is True and asked == ["take"] * 2 and len(marks) == 1
+    it._marks, asked[:] = Counting(marks, after=99), []
+    assert await it.hushed(elsewhere) is False and asked == ["take", "take", "get"] and len(marks) == 3
+    asked.clear()
+    assert await it.hushed(second) is True and await it.hushed(elsewhere) is False and asked == ["get"]
+    clock.now += LIVE.hush_s
+    ended, marks, clock = await after_an_outage(["1"])
+    clock.now += LIVE.hush_s
+    assert await ended.hushed(elsewhere) is False and len(marks) == 0        # what ended is not offered
+
+
+async def test_a_request_repeated_while_the_first_is_being_offered_is_offered_too():
+    it, marks, clock = await after_an_outage(["1"])
+    here, taken = ("club", "whatsapp", "1"), []
+
+    class Slow(Broken):
+        def __getattr__(self, name):
+            async def take(key, *, ttl_s):
+                taken.append(ttl_s)
+                if len(taken) == 1:
+                    clock.now += 5
+                    it._marks = Broken()
+                    assert await it.note_hush(here) is False
+                    it._marks = self
+                return True
+            return take if name == "take" else super().__getattr__(name)
+
+    it._marks = Slow(marks, after=99)
+    assert await it.hushed(here) is True and await it.hushed(here) is True and await it.hushed(here) is True
+    assert taken == [LIVE.hush_s] * 2
+
+
+async def test_a_round_that_was_cancelled_is_made_again():
+    it, marks, _clock = await after_an_outage(["1"])
+
+    class Stuck:
+        async def take(self, key, *, ttl_s):
+            raise asyncio.CancelledError
+
+    it._marks = Stuck()
+    with pytest.raises(asyncio.CancelledError):
+        await it.hushed(ROOM)
+    it._marks = marks
+    assert await it.hushed(ROOM) is False and len(marks) == 1
 
 
 async def test_a_flood_of_brakes_nobody_took_is_bounded_and_quiets_every_room(monkeypatch):

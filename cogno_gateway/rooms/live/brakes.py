@@ -7,9 +7,15 @@ of the day and of the hour. None holds a text or a person. Each one is written t
 ends, in one step, so none outlives its span.
 
 **A brake that cannot be read is on.** Every read has a third answer, ``None``, for a store that did not say
-(:data:`STORE_DOWN` for a slot), and none of them lets the bot speak. A brake that could not be WRITTEN, when
-somebody asked for silence and the store was down, is kept by this process for its whole span, because the
-store that comes back a second later knows nothing of it.
+(:data:`STORE_DOWN` for a slot), and none of them lets the bot speak.
+
+**A brake that could not be written** (somebody asked for silence while the store was down) is kept by this
+process for its whole span, and offered to the store again, for what is left of it, each time this process
+reads a brake of any room, until the store answers. **What stays open:** from the request to that read the
+other processes do not know it, and one that restarts before it forgets it; neither speaks while the store
+is down, so the window is from the moment the store is back to the first line this process considers. And a
+mark the store held from before is left as it is, so a request repeated during the failure ends, for the
+other processes, when the first one would have.
 
 **Whose it is.** A room is a tenant, a channel and an id, all three required, and every key is spelled by the
 host's :class:`~cogno_gateway.rooms.keys.RoomKeys`: one tenant's count is never another's, and the purges of
@@ -21,6 +27,7 @@ built.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, fields
 from typing import Any, Callable, Optional, Protocol, Tuple
@@ -173,6 +180,22 @@ class InMemoryMarks:
         return None if before is None else before[1]
 
 
+class _Unwritten(InMemoryMarks):
+    """The brakes a store did not take, each with whether it still has to be offered to it."""
+
+    _OFFERED = "offered"
+
+    def owed(self, now: float) -> "list[tuple[str, float]]":
+        """The ones to offer, and when each ends."""
+        return [(key, ends) for key, (ends, value) in self._kept.items()
+                if now < ends and value != self._OFFERED]
+
+    def offered(self, key: str, ends: float) -> None:
+        """The store answered for this one. One written again meanwhile, which ends later, is still owed."""
+        if key in self._kept and self._kept[key][0] == ends:
+            self._kept[key] = (ends, self._OFFERED)
+
+
 class RedisMarks:
     """The marks over Redis 6.2 or later, for every process of a deployment. ``redis`` is an asyncio client
     with ``pipeline(transaction=True)``, whatever it decodes."""
@@ -257,7 +280,9 @@ class Brakes:
             raise ValueError("the families of the brakes must be declared in the room's keys")
         self._marks, self._keys, self._families = marks, keys, families
         self._limits, self._clock = limits, clock
-        self._unwritten = InMemoryMarks(max_keys=_UNWRITTEN, clock=clock)
+        self._unwritten = _Unwritten(max_keys=_UNWRITTEN, clock=clock)
+        #: Is there any of them to offer to the store? It saves looking at each one at every read.
+        self._owes = False
         #: Until when every room is quiet, because a brake was lost and nobody can say whose.
         self._all_quiet_until = float("-inf")
 
@@ -298,27 +323,46 @@ class Brakes:
             self._failed(op, type(exc).__name__)
         try:
             await self._unwritten.put(key, "1", ttl_s=ttl_s)
+            self._owes = True
         except Exception:  # noqa: BLE001 — one brake was lost: until it would have ended, nobody speaks
             now = self._now()
             self._all_quiet_until = max(self._all_quiet_until, float("inf") if now is None else now + ttl_s)
         return False
 
     async def _is_on(self, op: str, prefix: str, where: Where) -> "Optional[bool]":
+        kept = False
         try:
             key = self._key(prefix, where)
             now = self._now()
-            if now is None or now < self._all_quiet_until:
+            if now is None:
                 return None
-            if await self._unwritten.get(key) is not None:
-                return True
-            return await self._store().get(key) is not None
+            kept = await self._unwritten.get(key) is not None
+            await self._offer_again(now)
+            if now < self._all_quiet_until:
+                return None
+            return kept or await self._store().get(key) is not None
         except Exception as exc:  # noqa: BLE001 — «not known» is an answer, and not «no»
             self._failed(op, type(exc).__name__)
-            return None
+            return True if kept else None
+
+    async def _offer_again(self, now: float) -> None:
+        """Offer the store what it did not take, each for what is left of its span, for the other processes to
+        know it. Only where it holds nothing: what it holds may have been asked for later than this. The first
+        one that fails ends the round, and the rest waits for the next."""
+        if not self._owes:
+            return
+        self._owes = False
+        try:
+            for key, ends in self._unwritten.owed(now):
+                await self._store().take(key, ttl_s=math.ceil(ends - now))
+                self._unwritten.offered(key, ends)
+        except BaseException:                       # a cancelled round is not a finished one
+            self._owes = True
+            raise
 
     async def note_team(self, where: Where) -> bool:
         """Somebody of the team wrote here: quiet for ``team_quiet_s``. ``False`` when only this process knows
-        it, here as in :meth:`note_hush` and :meth:`note_sad`."""
+        it so far, here as in :meth:`note_hush` and :meth:`note_sad`."""
         return await self._quiet_for("note_team", self._families.team, where, self._limits.team_quiet_s)
 
     async def note_hush(self, where: Where) -> bool:
