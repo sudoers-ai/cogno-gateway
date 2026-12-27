@@ -216,6 +216,15 @@
 - **The name of a received document reaches `MediaRef.filename` on Evolution**, in both
   `parse_inbound` and `parse_own_message`; it was dropped. Absent or malformed, it is `""`.
 - **A document sent to Telegram carries its caption**, as a photo already did; it was dropped.
+- **An id that is not a phone no longer matches the phone whose digits it contains.**
+  `groups.registry.wa_same_number` and `wa_number_forms` read an id as the key of a conversation does
+  (`ingress.ids.normalize_whatsapp_id`): `crm-<digits>`, `tel:<digits>`, the Cloud API's `US.<id>` (its letters
+  by case), a negative room id, two numbers in one text and a number with an extension or a word beside it
+  equal only themselves. An agent and a linked device are no part of who a phone or a `@lid` is
+  (`<number>_1:12@s.whatsapp.net` is the number). The Brazilian ninth digit is forgiven as before. A device with
+  no phone address around it is forgiven right after the digits of a number and up to three digits long
+  (`<number>:12`, `+<number>:12`, `<number>:12@c.us`); it was dropped from any text. The package stores none of
+  these answers; a host that kept what `wa_number_forms` said of one of these ids reads it again.
 
 ### Changed
 

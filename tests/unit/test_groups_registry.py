@@ -4,17 +4,23 @@ Every name, id and number is invented; the area code of every number is one that
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import dataclasses
+import inspect
+import itertools
 import logging
+import re
 import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
+from cogno_gateway.groups import members as mem
 from cogno_gateway.groups import registry as reg
 from cogno_gateway.groups.registry import Group, GroupStore, InMemoryGroupStore
+from cogno_gateway.ingress.ids import AmbiguousId, normalize_whatsapp_id, same_whatsapp_id
 
 T, OTHER = "tenant-a", "tenant-b"
 ROOM = "room-77" + "@g.us"
@@ -457,11 +463,12 @@ async def test_a_caller_that_goes_away_does_not_leave_the_question_running():
     (phone(7), phone(7, nine=False), True),
     (phone(7, nine=False) + PHONE_HOST, phone(7), True),
     (phone(7), phone(8), False),
-    ("12" + phone(7), "12" + phone(7, nine=False), False),              # not a Brazilian number: no twin
+    ("12" + phone(7)[2:], "12" + phone(7, nine=False)[2:], False),      # not a Brazilian number: no twin
+    ("55008" + phone(7)[5:], phone(7), False),                          # another digit is not the ninth one
     (phone(7), "+" + phone(7), True), ("reader", "Reader", True), ("reader", "writer", False),
     ("77@lid", "77@LID", True), ("77@lid", "77", False), ("77@lid", "78@lid", False),
     ("@reader", "@Reader", True), ("", "", False), (phone(7), "", False), (None, None, False),
-], ids=["phone-id", "device", "without-nine", "with-nine", "other", "abroad", "plus", "word", "other-word",
+], ids=["phone-id", "device", "without-nine", "with-nine", "other", "abroad", "eight", "plus", "word", "other-word",
         "lid", "lid-is-no-number",
         "other-lid", "handle", "blank", "half-blank", "none"])
 def test_when_two_ids_are_one_whatsapp_number(a, b, answer):
@@ -473,6 +480,134 @@ def test_the_forms_one_number_may_be_stored_under():
     assert reg.wa_number_forms(phone(7, nine=False)) == (phone(7, nine=False), phone(7))
     assert reg.wa_number_forms("+4400123") == ("4400123",) and reg.strip_device_suffix(None) == ""
     assert reg.wa_number_forms("77@LID") == ("77@lid",) and reg.wa_number_forms("") == ("",)
+
+
+def written(n: int) -> "list[str]":
+    """One phone, in every way a provider or a person really writes it."""
+    bare, short = phone(n), phone(n, nine=False)
+    return [bare, short, f" +{bare} ", f"+{bare[:2]} {bare[2:4]} {bare[4:]}",
+            f"+{bare[:2]} ({bare[2:4]}) {bare[4:9]}-{bare[9:]}", f"\u202a+{bare}\u202c", bare + PHONE_HOST,
+            "+" + short + PHONE_HOST.upper(), bare + ":12" + PHONE_HOST, short + "_1:12" + PHONE_HOST,
+            bare + "_1" + PHONE_HOST]
+
+
+def no_phone(n: int) -> "list[str]":
+    """Ids that are not a phone and hold the digits of one."""
+    bare = phone(n)
+    return ["crm-" + bare, "US." + bare, "us." + bare, bare + " ramal 22", "tel:" + bare, "-" + bare,
+            "-100" + bare, "@" + bare, bare + "@lid", bare + "@c.us", bare + "@g.us"]
+
+
+#: What the key of a conversation refuses to read: two numbers in one text, a number and something that is not
+#: of it, and an address with nobody in it.
+UNREADABLE = {
+    "slash": phone(7) + "/" + phone(8), "comma": phone(7) + ", " + phone(8), "space": phone(7) + " " + phone(8),
+    "colon": phone(7) + ":" + phone(8), "line": phone(7) + "\n" + phone(8), "extension": phone(7) + "/22",
+    "point": phone(7) + ".0:12" + PHONE_HOST, "nobody": PHONE_HOST, "nobodys-device": ":12" + PHONE_HOST,
+    "nobody-hidden": "@lid", "nobodys-hidden-device": ":12@lid"}
+CORPUS = [*written(7), *written(8), *no_phone(7), *no_phone(8), *UNREADABLE.values(), phone(7) + ":12",
+          phone(7) + ":12@c.us", phone(7) + "1",
+          phone(7) + "22", "100" + phone(7), phone(7) + phone(8), "US.AbCd12", "US.aBcD12", "12", "reader",
+          "Reader", "@reader", "77@lid", "77:3@lid", "77", "", "  ", None]
+
+
+def test_every_way_a_phone_is_written_is_that_phone_and_no_other():
+    for a, b in itertools.product(written(7), repeat=2):
+        assert reg.wa_same_number(a, b) is True, (a, b)
+    for a, b in itertools.product(written(7), [*written(8), *no_phone(7), *UNREADABLE.values()]):
+        assert reg.wa_same_number(a, b) is False and reg.wa_same_number(b, a) is False, (a, b)
+    for one in (*written(7), int(phone(7))):                            # a driver may hand it over as a number
+        assert set(reg.wa_number_forms(one)) == {phone(7), phone(7, nine=False)}, one
+
+
+@pytest.mark.parametrize("a, b", [
+    ("crm-" + phone(7), phone(7)), ("US." + phone(7), phone(7)), (phone(7) + " ramal 22", phone(7) + "22"),
+    ("US.AbCd12", "US.aBcD12"), ("US.AbCd12", "12"), ("tel:" + phone(7), "tel:" + phone(8)),
+    ("-" + phone(7), phone(7)), ("-100" + phone(7), "100" + phone(7)),
+    (phone(7) + "_1:12" + PHONE_HOST, phone(7) + "1"),
+], ids=["prefix", "scoped", "extension", "scoped-by-case", "scoped-digits", "scheme", "sign", "room", "agent"])
+def test_the_digits_inside_an_id_are_not_who_it_is(a, b):
+    assert reg.wa_same_number(a, b) is False and reg.wa_same_number(b, a) is False
+    assert reg.wa_same_number(a, a) is True and reg.wa_same_number(b, b) is True
+
+
+def test_an_agent_and_a_device_are_no_part_of_who_it_is():
+    for one, who in ((phone(7) + "_1:12" + PHONE_HOST, phone(7)), ("77_1:12@lid", "77@lid"),
+                     ("77_1@lid", "77@lid"), (phone(7) + ":12", phone(7)), (phone(7) + ":12", written(7)[1]),
+                     ("+" + phone(7) + ":12", phone(7)), (phone(7) + ":255", phone(7)),
+                     (phone(7) + ":12@c.us", phone(7) + "@c.us")):
+        assert reg.wa_same_number(one, who) is True and reg.wa_same_number(who, one) is True, one
+    for one in (phone(7) + ":" + phone(8), phone(7) + ":1234", phone(7) + ":12:13", phone(7) + ":12:13" + PHONE_HOST,
+                phone(7) + "_1:12", "77:12:13@lid", "crm-" + phone(7) + ":12", "reader:12"):    # not one phone
+        assert reg.wa_same_number(one, one) is True
+        assert not any(reg.wa_same_number(one, who)
+                       for who in (phone(7), phone(7) + "12", "77@lid", "crm-" + phone(7), "reader")), one
+    assert reg.strip_device_suffix(phone(7) + ":12") == phone(7)
+
+
+def test_an_id_that_is_no_phone_is_stored_under_itself_alone():
+    for one in ("crm-" + phone(7), "US.AbCd12", "-100" + phone(7), "tel:" + phone(7)):
+        assert reg.wa_number_forms(one) == (one,)
+
+
+@pytest.mark.parametrize("one", UNREADABLE.values(), ids=UNREADABLE)
+def test_a_text_that_is_not_one_contact_equals_that_same_text_and_nothing_else(one):
+    with pytest.raises(AmbiguousId):
+        normalize_whatsapp_id(one)
+    assert [other for other in CORPUS if reg.wa_same_number(one, other)] == [one]
+    assert [other for other in CORPUS if reg.wa_same_number(other, one)] == [one]
+    assert reg.wa_same_number(f" {one.upper()} ", one) is True and reg.wa_number_forms(one) == (one,)
+
+
+def _key(one) -> "str | None":
+    """How the key of a conversation reads an id, or ``None`` where it refuses it."""
+    try:
+        return normalize_whatsapp_id(one)
+    except AmbiguousId:
+        return None
+
+
+def test_an_id_is_read_as_the_key_of_a_conversation_reads_it_but_for_the_ninth_digit_and_a_loose_device():
+    forgiven = set()
+    for a, b in itertools.product(CORPUS, repeat=2):
+        answer = reg.wa_same_number(a, b)                               # it raises for none of them
+        assert reg.wa_same_number(b, a) is answer, (a, b)
+        if same_whatsapp_id(a, b):
+            assert answer is True, (a, b)
+        elif answer and _key(a) is not None and _key(b) is not None:
+            short, long = sorted((_key(a), _key(b)), key=len)
+            nine = short.isdigit() and long == short[:4] + "9" + short[4:]
+            assert nine or (short, long) == (phone(7) + "@c.us", phone(7) + ":12@c.us"), (a, b)
+            forgiven.add(nine)
+    assert forgiven == {True, False}
+
+
+def _digit_pickers(module) -> "list[str]":
+    """Where a module keeps the digits of a text and drops the rest: by a pattern, or character by character.
+    The name of the function, ``""`` outside of one."""
+    found = []
+
+    def _look(node, where):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            where = node.name
+        if isinstance(node, ast.Call) and node.args and ast.unparse(node.func).startswith("re."):
+            pattern = node.args[0]
+            if isinstance(pattern, ast.Constant) and re.sub(pattern.value, "", "a1 b-2") == "12":
+                found.append(where)
+        tests = node.ifs if isinstance(node, ast.comprehension) else (
+            node.args if isinstance(node, ast.Call) and ast.unparse(node.func) == "filter" else ())
+        if any(re.search(r"\bis(digit|decimal|numeric)\b", ast.unparse(test)) for test in tests):
+            found.append(where)
+        for child in ast.iter_child_nodes(node):
+            _look(child, where)
+    _look(ast.parse(inspect.getsource(module)), "")
+    return found
+
+
+def test_nothing_in_this_module_takes_the_digits_out_of_an_id():
+    assert _digit_pickers(reg) == []
+    # the two that do it choose what is SHOWN of an id, and compare nothing
+    assert _digit_pickers(mem) == ["guest_label_for_number", "mask_member"]
 
 
 # ── the bot's own id in a WhatsApp room ───────────────────────────────────────────────────────
@@ -504,6 +639,13 @@ async def test_the_bot_is_exactly_one_member_or_nobody(owners, members, lid, out
     async def _probe():
         return list(owners), [list(m) for m in members]
     assert await reg.read_bot_lid(_probe, same=same) == read
+
+
+def test_the_bot_is_found_whatever_device_it_speaks_from_and_no_id_with_its_digits_is_it():
+    members = (*PEOPLE, BOT, ("98@lid", "crm-" + phone(500)))
+    for owner in (OWNER, phone(500) + "_1:4" + PHONE_HOST, phone(500, nine=False) + PHONE_HOST):
+        read = reg.pick_bot_lid((owner,), members, same=reg.wa_same_number)
+        assert (read.bot_lid, read.outcome) == ("99@lid", "found"), owner
 
 
 def test_an_owner_with_no_number_is_not_the_member_with_no_number():
