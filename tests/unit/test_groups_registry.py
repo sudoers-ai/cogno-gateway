@@ -463,11 +463,12 @@ async def test_a_caller_that_goes_away_does_not_leave_the_question_running():
     (phone(7), phone(7, nine=False), True),
     (phone(7, nine=False) + PHONE_HOST, phone(7), True),
     (phone(7), phone(8), False),
-    ("12" + phone(7), "12" + phone(7, nine=False), False),              # not a Brazilian number: no twin
+    ("12" + phone(7)[2:], "12" + phone(7, nine=False)[2:], False),      # not a Brazilian number: no twin
+    ("55008" + phone(7)[5:], phone(7), False),                          # another digit is not the ninth one
     (phone(7), "+" + phone(7), True), ("reader", "Reader", True), ("reader", "writer", False),
     ("77@lid", "77@LID", True), ("77@lid", "77", False), ("77@lid", "78@lid", False),
     ("@reader", "@Reader", True), ("", "", False), (phone(7), "", False), (None, None, False),
-], ids=["phone-id", "device", "without-nine", "with-nine", "other", "abroad", "plus", "word", "other-word",
+], ids=["phone-id", "device", "without-nine", "with-nine", "other", "abroad", "eight", "plus", "word", "other-word",
         "lid", "lid-is-no-number",
         "other-lid", "handle", "blank", "half-blank", "none"])
 def test_when_two_ids_are_one_whatsapp_number(a, b, answer):
@@ -504,7 +505,8 @@ UNREADABLE = {
     "colon": phone(7) + ":" + phone(8), "line": phone(7) + "\n" + phone(8), "extension": phone(7) + "/22",
     "point": phone(7) + ".0:12" + PHONE_HOST, "nobody": PHONE_HOST, "nobodys-device": ":12" + PHONE_HOST,
     "nobody-hidden": "@lid", "nobodys-hidden-device": ":12@lid"}
-CORPUS = [*written(7), *written(8), *no_phone(7), *no_phone(8), *UNREADABLE.values(), phone(7) + "1",
+CORPUS = [*written(7), *written(8), *no_phone(7), *no_phone(8), *UNREADABLE.values(), phone(7) + ":12",
+          phone(7) + ":12@c.us", phone(7) + "1",
           phone(7) + "22", "100" + phone(7), phone(7) + phone(8), "US.AbCd12", "US.aBcD12", "12", "reader",
           "Reader", "@reader", "77@lid", "77:3@lid", "77", "", "  ", None]
 
@@ -532,13 +534,14 @@ def test_the_digits_inside_an_id_are_not_who_it_is(a, b):
 def test_an_agent_and_a_device_are_no_part_of_who_it_is():
     for one, who in ((phone(7) + "_1:12" + PHONE_HOST, phone(7)), ("77_1:12@lid", "77@lid"),
                      ("77_1@lid", "77@lid"), (phone(7) + ":12", phone(7)), (phone(7) + ":12", written(7)[1]),
-                     ("+" + phone(7) + ":12", phone(7)), (phone(7) + ":12@c.us", phone(7) + "@c.us")):
+                     ("+" + phone(7) + ":12", phone(7)), (phone(7) + ":255", phone(7)),
+                     (phone(7) + ":12@c.us", phone(7) + "@c.us")):
         assert reg.wa_same_number(one, who) is True and reg.wa_same_number(who, one) is True, one
-    for one in (phone(7) + ":" + phone(8), phone(7) + ":12:13", phone(7) + ":12:13" + PHONE_HOST,
-                "77:12:13@lid", "crm-" + phone(7) + ":12"):             # a second number, or no phone at all
+    for one in (phone(7) + ":" + phone(8), phone(7) + ":1234", phone(7) + ":12:13", phone(7) + ":12:13" + PHONE_HOST,
+                phone(7) + "_1:12", "77:12:13@lid", "crm-" + phone(7) + ":12", "reader:12"):    # not one phone
         assert reg.wa_same_number(one, one) is True
         assert not any(reg.wa_same_number(one, who)
-                       for who in (phone(7), phone(7) + "12", "77@lid", "crm-" + phone(7))), one
+                       for who in (phone(7), phone(7) + "12", "77@lid", "crm-" + phone(7), "reader")), one
     assert reg.strip_device_suffix(phone(7) + ":12") == phone(7)
 
 
@@ -564,8 +567,8 @@ def _key(one) -> "str | None":
         return None
 
 
-def test_an_id_is_read_as_the_key_of_a_conversation_reads_it_but_for_the_ninth_digit():
-    forgiven = 0
+def test_an_id_is_read_as_the_key_of_a_conversation_reads_it_but_for_the_ninth_digit_and_a_loose_device():
+    forgiven = set()
     for a, b in itertools.product(CORPUS, repeat=2):
         answer = reg.wa_same_number(a, b)                               # it raises for none of them
         assert reg.wa_same_number(b, a) is answer, (a, b)
@@ -573,9 +576,10 @@ def test_an_id_is_read_as_the_key_of_a_conversation_reads_it_but_for_the_ninth_d
             assert answer is True, (a, b)
         elif answer and _key(a) is not None and _key(b) is not None:
             short, long = sorted((_key(a), _key(b)), key=len)
-            assert (short.isdigit(), long) == (True, short[:4] + "9" + short[4:]), (a, b)
-            forgiven += 1
-    assert forgiven
+            nine = short.isdigit() and long == short[:4] + "9" + short[4:]
+            assert nine or (short, long) == (phone(7) + "@c.us", phone(7) + ":12@c.us"), (a, b)
+            forgiven.add(nine)
+    assert forgiven == {True, False}
 
 
 def _digit_pickers(module) -> "list[str]":
