@@ -37,6 +37,8 @@ from numbers import Real
 from typing import Any, Awaitable, Callable, Mapping, Optional, Protocol, runtime_checkable
 from uuid import UUID
 
+from cogno_gateway.ingress.ids import AmbiguousId, normalize_whatsapp_id
+
 __all__ = [
     "BOT_LEFT",
     "BOT_LID_OUTCOMES",
@@ -504,8 +506,9 @@ async def read_bot_privacy(probe: "Optional[Callable[[], Awaitable[Any]]]", *,
 # ── the ids of WhatsApp ───────────────────────────────────────────────────────────────────────
 
 _DEVICE_SUFFIX = re.compile(r":\d+(?=@|$)")
-_WA_PHONE_HOST = "@s.whatsapp.net"
-_NOT_A_DIGIT = re.compile(r"\D")
+#: A phone and its linked device as a list may give them: with no address around, or with a host where the
+#: key's reader looks for no device (``@c.us``). Three digits at most: a longer one is a second number.
+_LOOSE_DEVICE = re.compile(r"\A(\+?\d+):\d{1,3}(?=@|\Z)")
 #: A Brazilian mobile with the ninth digit (country, area, ``9``, eight digits) and without it. Both reach
 #: the same line, and a provider may name one person either way.
 _BR_WITH_NINE = re.compile(r"^(55\d{2})9(\d{8})$")
@@ -518,12 +521,17 @@ def strip_device_suffix(jid: str) -> str:
 
 
 def _wa_phone_digits(value: str) -> str:
-    """The bare digits of a phone id; an id that is not a phone (``@lid``, ``@username``) as it came, in lower
-    case, and never turned into a number."""
-    v = strip_device_suffix(str(value or "").strip()).lower()
-    if "@" in v and not v.endswith(_WA_PHONE_HOST):
-        return v
-    return _NOT_A_DIGIT.sub("", v.removesuffix(_WA_PHONE_HOST)) or v
+    """An id as the key of a conversation reads it (:func:`~cogno_gateway.ingress.ids.normalize_whatsapp_id`):
+    the digits of a phone, and what is not a phone in its own form. A text that reader refuses raises nothing in
+    a room's door: it is itself in lower case, equal to that same text and never a number.
+
+    The key does not guess that ``<number>:12`` is a number and its device. A room does: it is a tolerance, as
+    the ninth digit is."""
+    text = _LOOSE_DEVICE.sub(r"\1", str(value or "").strip())
+    try:
+        return normalize_whatsapp_id(text)
+    except AmbiguousId:
+        return text.lower()
 
 
 def _forms(digits: str) -> "set[str]":
@@ -538,7 +546,9 @@ def _forms(digits: str) -> "set[str]":
 
 def wa_number_forms(value: str) -> "tuple[str, ...]":
     """The ids one WhatsApp number may be stored under: its digits as they came, then the same Brazilian
-    number with or without the ninth digit. An id that is not a phone is only itself."""
+    number with or without the ninth digit. An id that is not a phone is only itself.
+
+    The ninth digit is forgiven in a room only: in the key of a conversation it would join two conversations."""
     digits = _wa_phone_digits(value)
     return (digits, *sorted(_forms(digits) - {digits})) if digits.isdigit() else (digits,)
 
@@ -548,7 +558,9 @@ def wa_same_number(a: str, b: str) -> bool:
     a phone matches only itself, and a blank one matches nothing.
 
     It is for not counting, greeting or listing one person twice. It is not proof of who somebody is: a
-    landline and a mobile of the same area can differ by exactly that digit."""
+    landline and a mobile of the same area can differ by exactly that digit.
+
+    So the digit is forgiven in a room only, and the key of a conversation (``ingress.ids``) keeps it."""
     one, other = _wa_phone_digits(a), _wa_phone_digits(b)
     if not one or not other:
         return False
