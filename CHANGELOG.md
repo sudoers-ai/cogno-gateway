@@ -31,6 +31,20 @@
   it out: the widget is open.
 
 ### Added
+- **The bot's own mention reads as the name of who speaks there.** Inside a WhatsApp text a mention is a number, and a
+  model reads the bot's own as a third person. `rooms.mentions.own_mention_as_name` writes the name in its place, or
+  takes the mention out when there is no name; `carries_own_mention` says whether there is one. Only a whole mention
+  of one of the bot's own ids moves: another member's, an address and a link stay as they are.
+  - `rooms.live.turn.Unasked` does it to what a turn wrote, before the speaker's label is taken off, with the name
+    that `own_name=` answers. A name that could not be read is silence, as every other doubt there is; without
+    `own_name=` the mention goes.
+- **`ingress.ceiling`: how much of what one sender wrote is read.** `bounded_message` for each message, the title of a
+  tapped option included, and `bounded_turn` for what one turn reads. Over the ceiling the beginning is read; under it
+  the same object comes back. The host gives both numbers. New log events: `inbound_text_cut`, `turn_text_cut`, with
+  the channel and the length.
+- **`ingress.capabilities.was_forwarded` and `proof_is_a_header`.** The first says that the provider marked a message
+  as passed on. The second, that a provider proves a delivery by a header, so that a wrong secret is refused before
+  the body is read.
 - **`cogno_gateway.rooms.live`: a bot that may speak in a group room without being called, and when it does not.**
   Import each module by its path. New log events in `LOGGING.md`, none with a room, a person or a text in it.
   - `turn`: `Unasked.hear` leaves the marks of every line (the team wrote, somebody asked for silence, somebody told
