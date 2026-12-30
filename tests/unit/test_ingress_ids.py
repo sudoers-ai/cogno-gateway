@@ -191,7 +191,21 @@ def test_a_tab_is_a_space_and_a_raised_digit_is_not_a_digit():
 
 
 def test_a_group_id_with_a_space_in_front_is_still_no_phone():
-    assert canonical_sender_id("whatsapp", " -100771") == " -100771"
+    assert canonical_sender_id("whatsapp", " -100771") == "-100771"
+
+
+@pytest.mark.parametrize("channel", ["telegram", "WEB", "signal", "", None, "whatsapp"])
+def test_the_space_around_an_id_is_not_of_the_id_on_any_channel(channel):
+    """Somebody pasted it, and the person who writes has no such space: one person, one key."""
+    for who in ("90210", "-100771", "@marigold", "crm key 7", "g h"):
+        for written in (f" {who}", f"{who}\n", f"\t{who} ", f"\u00a0{who}\u2003"):
+            assert canonical_sender_id(channel, written) == canonical_sender_id(channel, who) == who
+            assert session_id_for("acme", channel or "web", written) == session_id_for("acme", channel or "web", who)
+    for blank in (" ", "\n\u00a0"):
+        with pytest.raises(AmbiguousId):
+            session_id_for("acme", channel or "web", blank)
+    with pytest.raises(AmbiguousId):                                    # and it hides no mark of a room
+        session_id_for("acme", channel or "web", " g:room-7:somebody")
 
 
 #: Invented numbers, as each country writes its own. ``#`` is a digit the generator draws.
@@ -242,7 +256,7 @@ def test_what_is_not_a_number_is_left_alone():
     assert normalize_whatsapp_id(" 55@LID ") == "55@lid"
     assert normalize_whatsapp_id("Marigold") == "marigold"
     assert canonical_sender_id("whatsapp", "u1") == "u1"
-    assert canonical_sender_id("whatsapp", "()") == "()" and canonical_sender_id("whatsapp", " ") == " "
+    assert canonical_sender_id("whatsapp", "()") == "()" and canonical_sender_id("whatsapp", " ") == ""
     assert canonical_sender_id("whatsapp", None) is None
     assert canonical_sender_id("telegram", JID) == JID
     assert not same_whatsapp_id("55@lid", "55")

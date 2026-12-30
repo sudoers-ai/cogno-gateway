@@ -146,7 +146,7 @@
     `g:<room>:<somebody>`, a WhatsApp id that is not clearly one contact) is refused with `AmbiguousId`. One
     number with its country code has one key, whatever its punctuation and whatever device sent it. A number
     and the opaque id that hides it are two ids and two keys, and so are a Brazilian number with and without
-    the ninth digit.
+    the ninth digit. The space around an id is not of the id, on any channel.
   - `webhook_keys`, `registry`, `stored`: random keys, compared in constant time, that belong to one tenant.
     A blank key opens nothing, and a key that two channels claim opens for neither, whatever the order they
     were read in. Two spellings of one provider that differ by case are one channel.
