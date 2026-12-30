@@ -569,6 +569,24 @@ async def test_a_change_is_live_at_once():
     assert sorted(registry.keys()) == ["moss-door", "web-door"]           # nobody else's was touched
 
 
+async def test_an_enabled_row_that_did_not_open_is_remembered_until_it_does():
+    store = await stored(row("web", key="web-door"), row("telegram", key=""), row("whatsapp_evo", "{", key="evo"),
+                         row("signal", tenant="moss", key="signal-door"), row("telegram", tenant="reed", enabled=False))
+    registry = await build_registry(store, build=live)
+    assert registry.keys() == ["web-door"]
+    assert registry.left_out() == [("fern", "telegram"), ("fern", "whatsapp_evo"), ("moss", "signal")]
+    assert registry.for_provider("fern", "TELEGRAM") is registry.for_provider("fern", "WHATSAPP") is None
+    assert registry.for_provider("fern", "SIGNAL").provider == "web"          # that row is another tenant's
+    await store.upsert(row("telegram", key="tg"))                             # saved again, with a key
+    assert await sync_channel(registry, store, "fern", "telegram", build=live) is True
+    assert registry.left_out() == [("fern", "whatsapp_evo"), ("moss", "signal")]
+    await store.upsert(row("whatsapp_evo", "{", key="evo", enabled=False))    # and the other one is disabled
+    assert await sync_channel(registry, store, "fern", "whatsapp", build=live) is False
+    assert registry.left_out() == [("moss", "signal")]
+    assert register_row(registry, row(key="door-9"), build=live, wrap=lambda c, t: None) is False
+    assert ("fern", "telegram") in registry.left_out()
+
+
 async def test_a_migration_keeps_both_channels_of_the_family():
     registry = ChannelRegistry()
     store = await stored(row("whatsapp_evo", key="evo"), row("whatsapp_cloud", key="cloud"),

@@ -727,6 +727,9 @@ await sync_channel(registry, store, tenant_id, provider, build=build)          #
       return 403
   ```
 
+- **Tell whoever runs the process which channels did not open.** `registry.left_out()` is every `(tenant, provider)`
+  whose row is enabled and has no live channel. A contact of one of those is not written to on the only channel the
+  tenant has left, where their id is somebody else's: `for_provider` answers `None`, and nothing is sent.
 - **Your own layer around the channels goes in `wrap`**, and in both functions: a layer given to `build_registry`
   alone is gone after the next save. It is one function, so it holds all of them, and the last one you put is the
   first one a send meets. Put the send ledger first and a guard after it, and a send that the guard refuses leaves

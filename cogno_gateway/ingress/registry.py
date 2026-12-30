@@ -8,6 +8,9 @@ One process serves many tenants, and the key in the webhook's path is what says 
 **A key that two channels claim opens for neither.** Nobody here can tell which of them a delivery is for, and
 the order the rows were read in is no answer. Both claims are kept, the log says so once, and the key opens
 again when one claim is left. A blank key and a blank tenant are refused.
+
+**A channel that is enabled and not live is remembered** (:meth:`ChannelRegistry.left_out`). The people of that
+channel are still there, and their ids mean somebody else on the tenant's other one.
 """
 
 from __future__ import annotations
@@ -56,6 +59,8 @@ class ChannelRegistry:
         # Looked up by the digest of the key, so the time a lookup takes is not about the key's own text.
         # Under it, every (tenant, provider) that claims the key, with its channel when that one is live.
         self._claims: "dict[bytes, dict[tuple[str, str], Optional[RegisteredChannel]]]" = {}
+        # The enabled channels that have no key to claim.
+        self._keyless: "set[tuple[str, str]]" = set()
         self._digest = digest
         #: Held by a sync while it reads the stored rows and registers them, so an older reading is never
         #: registered over a newer one.
@@ -100,9 +105,26 @@ class ChannelRegistry:
         entry = RegisteredChannel(key=key, tenant_id=tenant_id, channel=channel,
                                   provider=(provider or "").lower())
         self._claims[key_digest(key)][(tenant_id, entry.provider)] = entry
+        self._keyless.discard((tenant_id, entry.provider))
         if not alone:
             raise WebhookKeyCollision("another channel claims this webhook key")
         return entry
+
+    def leave_out(self, tenant_id: str, provider: str = "") -> None:
+        """Say that this channel is enabled and has no key, so nobody can deliver to it. One that has a key says
+        so by its claim. :meth:`withdraw` takes it back, and so does registering the channel. Raises
+        ``ValueError`` for a blank tenant."""
+        if is_blank(tenant_id):
+            raise ValueError("a channel needs a tenant")
+        self._keyless.add((tenant_id, (provider or "").lower()))
+
+    def left_out(self) -> "list[tuple[str, str]]":
+        """``(tenant, provider)`` of every channel that is enabled and not live: its row has no key, its adapter
+        was not built, another channel claims its key too, or a sync is reading its rows. For an alert to
+        whoever runs the process, and for :meth:`for_provider`."""
+        waiting = {who for claims in self._claims.values() for who, entry in claims.items()
+                   if entry is None or len(claims) > 1}
+        return sorted(self._keyless | waiting)
 
     def unregister(self, key: str) -> bool:
         """Close the door ``key`` at once. Whether there was one.
@@ -132,6 +154,8 @@ class ChannelRegistry:
                     del claims[(tenant, provider)]
             if not claims:
                 del self._claims[sha]
+        self._keyless = {(tenant, provider) for tenant, provider in self._keyless
+                         if tenant != tenant_id or channel_family(provider) != family}
 
     def _behind(self, key: str) -> Optional[RegisteredChannel]:
         """The live channel of the only claim on ``key``."""
@@ -163,13 +187,19 @@ class ChannelRegistry:
         """The tenant's channel on which a contact stamped ``provider`` lives.
 
         The stamp is a hint, written by several hands. With ONE channel it does not matter: there is nowhere
-        else to send. With several it is all there is to choose by, so a stamp that names none of them gives
+        else to send. Except when it names another channel of the tenant that is enabled and not live
+        (:meth:`left_out`): the contact is on that one, and on this one their id is a stranger's, so it is
+        ``None``. With several it is all there is to choose by, so a stamp that names none of them gives
         ``None``: guessing would hand a phone number to a bot that cannot reach it. Two WhatsApp adapters at
         once (a migration) give the official one, and a line in the log."""
         live = self.all_for_tenant(tenant_id)
-        if len(live) < 2:
-            return live[0] if live else None
+        if not live:
+            return None
         want = channel_family(provider)
+        if len(live) == 1:
+            elsewhere = {channel_family(name) for tenant, name in self.left_out() if tenant == tenant_id}
+            here = channel_family(getattr(live[0].channel, "name", ""))
+            return None if want in elsewhere and want != here else live[0]
         if not want:
             return None
         hits = [r for r in live if channel_family(getattr(r.channel, "name", "")) == want]

@@ -195,16 +195,20 @@ def register_row(registry: ChannelRegistry, cfg: StoredChannelConfig, *, build: 
     """Build one stored row and open its door, or leave it out. Whether it is live.
 
     The row claims its key first, built or not: a key that two rows hold opens for neither
-    (:class:`~cogno_gateway.ingress.registry.ChannelRegistry`).
+    (:class:`~cogno_gateway.ingress.registry.ChannelRegistry`). A row that ends with no live channel, whatever
+    the reason, is in :meth:`~cogno_gateway.ingress.registry.ChannelRegistry.left_out`.
 
     ``build`` is :func:`build_channel` with the host's options on it (``functools.partial``). ``wrap`` puts the
     host's own layer around the adapter, one that records every send for example; a row whose layer fails is
     left out, because without it the channel would do what the layer is there to stop."""
     try:
-        if not is_blank(cfg.webhook_key):
+        keyless = is_blank(cfg.webhook_key)
+        if keyless:
+            registry.leave_out(cfg.tenant_id, cfg.provider)
+        else:
             registry.claim(cfg.webhook_key, cfg.tenant_id, cfg.provider)
         channel = build(cfg)
-        if channel is None or is_blank(cfg.webhook_key):
+        if channel is None or keyless:
             return False
         if wrap is not None:
             channel = wrap(channel, cfg.tenant_id)
