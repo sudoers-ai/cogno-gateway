@@ -72,7 +72,7 @@
   dependency, and what loosens a rule is an option with a name.
   - `delivery`: what became of a send, in four answers: sent, rehearsed, not sent, or unknown. Only the
     first is true. `may_have_arrived` reads what a channel returned or raised, and an answer in no list is a
-    doubt.
+    doubt. So is a connection that broke after the request, whatever else the answer says.
   - `notifier.Notifier`: a notice, a file, a clip or a poll to a person or a room. It needs an `Address` the
     caller resolved and refuses one with no provider, a channel key that is gone, and a channel of another
     company or family. `prepare`, `on_sent`, `on_usage`, `on_told` and `keep_note` are the host's, and none

@@ -77,6 +77,18 @@ def test_a_text_that_says_both_is_a_doubt():
     assert state_of(refused("500 after ConnectError")) is S.UNKNOWN
 
 
+@pytest.mark.parametrize("broken", [
+    "CloseError", "peer closed connection without sending complete message body", "ConnectionResetError",
+    "[Errno 104] Connection reset by peer", "BrokenPipeError", "[Errno 32] Broken pipe",
+    "ConnectionAbortedError", "[Errno 103] Software caused connection abort"])
+def test_a_connection_that_broke_is_a_doubt_whatever_else_the_text_says(broken):
+    """A proxy answers 502 when the connection behind it broke after the request, and the message may be there."""
+    for text in (broken, f"502 {broken}", f"503: {broken.upper()}", f"ConnectError, then {broken}",
+                 f"Client error '400 Bad Request': {broken}"):
+        assert may_have_arrived(refused(text)) is True and state_of(refused(text)) is S.UNKNOWN
+    assert state_of(refused("502 the peer closed")) is S.NOT_SENT       # it says none of them
+
+
 def test_an_answer_that_cannot_be_read_is_a_doubt():
     class Unreadable:
         @property
