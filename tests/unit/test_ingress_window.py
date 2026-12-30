@@ -63,11 +63,31 @@ def test_a_burst_is_one_text_in_order_and_the_owner_answers_for_every_claim():
         assert await window.collect(FERN, "", claims=["c2"]) is None
         assert await window.collect(FERN, "two seats", claims=["c3"]) is None
         assert await owner == "I would like\ntwo seats"
-        assert claims == ["c1", "c2", "c3"] and out == {"team_closed": False, "notes": {}}
+        assert claims == ["c1", "c2", "c3"]
+        assert out == {"team_closed": False, "notes": {}, "parts": ["I would like", "two seats"]}
         assert not window.is_open(FERN)
         return elapsed()
 
     assert play(scenario) == 8.0                       # five seconds of quiet after the last one
+
+
+def test_the_owner_learns_which_words_came_in_which_message():
+    async def scenario(make, elapsed):
+        window, out, alone, nobody, off = make(), {}, {}, {}, {}
+        owner = start(window, "the first\nin two lines", out=out)
+        await asyncio.sleep(1)
+        for text in ("the second", "", "the second"):              # one said twice is two messages
+            await window.collect(FERN, text, claims=[])
+        assert await owner == "the first\nin two lines\nthe second\nthe second"
+        assert out["parts"] == ["the first\nin two lines", "the second", "the second"]
+        assert await start(window, "one", out=alone) == "one" and alone["parts"] == ["one"]
+        assert await start(window, "", out=alone) == "" and alone["parts"] == []
+        await window.collect("", "of nobody", claims=[], out=nobody)
+        await make(wait_s=0).collect(FERN, "at once", claims=[], out=off)
+        assert nobody == off == {}
+        return elapsed()
+
+    play(scenario)
 
 
 def test_two_conversations_never_share_a_window():

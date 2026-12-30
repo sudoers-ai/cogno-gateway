@@ -157,7 +157,8 @@
   - `deliveries`: an accepted delivery is logged and counted before its background task exists. A message id is
     logged as a digest.
   - `window`: messages sent in a burst become one turn, bounded in time and, if the host says so, in number.
-    `typing_keepalive` keeps the "typing…" indicator on for the length of the turn.
+    `out["parts"]` says which words came in which message. `typing_keepalive` keeps the "typing…" indicator on for the
+    length of the turn.
   - `directory`, `votes`, `capabilities`: who a sender is, which options a vote names, and what each channel
     can do. An option counts once per voter.
   - New log events: `inbound_accepted`, `inbound_window_slow_close`, `inbound_window_aborted`,
