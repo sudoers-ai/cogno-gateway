@@ -150,10 +150,12 @@
   - `webhook_keys`, `registry`, `stored`: random keys, compared in constant time, that belong to one tenant.
     A blank key opens nothing, and a key that two channels claim opens for neither, whatever the order they
     were read in. Two spellings of one provider that differ by case are one channel.
-  - `factory`: from a stored row to a live channel. With no secret the channel rejects every delivery; an
-    address typed into a row is called only through the guard the host passes; the error for credentials that
-    cannot be read holds nothing of them, in its text or in the package's frames of its traceback; one bad row
-    never stops the others. `sync_channel` puts a saved, disabled or re-keyed channel into effect at once.
+  - `factory`: from a stored row to a live channel. With no secret the channel rejects every delivery, and so does
+    one whose secret is only characters no screen shows, whatever `allow_unverified` says. A token of those is no
+    token, and a channel that needs one is not built. An address typed into a row is called only through the guard
+    the host passes; the error for credentials that cannot be read holds nothing of them, in its text or in the
+    package's frames of its traceback; one bad row never stops the others. `sync_channel` puts a saved, disabled or
+    re-keyed channel into effect at once.
   - `deliveries`: an accepted delivery is logged and counted before its background task exists. A message id is
     logged as a digest.
   - `window`: messages sent in a burst become one turn, bounded in time and, if the host says so, in number.

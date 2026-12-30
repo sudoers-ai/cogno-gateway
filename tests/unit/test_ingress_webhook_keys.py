@@ -196,3 +196,4 @@ def test_a_row_never_shows_its_key_or_its_credentials():
 
 def test_blank_is_anything_that_is_no_text():
     assert all(wk.is_blank(v) for v in (None, "", " \t", 0, b"x", Row())) and not wk.is_blank("x")
+    assert all(wk.is_blank(v) for v in ("\u200b", "\x00", "\u2060 \n", "\ufeff")) and not wk.is_blank("\u200b7")

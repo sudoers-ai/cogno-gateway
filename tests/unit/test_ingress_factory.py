@@ -164,6 +164,43 @@ def test_only_the_providers_named_may_run_without_one(caplog):
     assert build(row("web", secret=" "), **allowed).verify(headers={}, body=BODY) is False
 
 
+#: Texts that look set and show nothing.
+UNSEEN = ["  ", "\n", " \t\r\n", "\u00a0", "\u200b", "\u2060\u200d", "\ufeff ", "\x00", "\u202e\u00ad", "\u3000\u2003"]
+
+
+@pytest.mark.parametrize("secret", UNSEEN, ids=ascii)
+@pytest.mark.parametrize("provider", sorted(ADAPTERS))
+@pytest.mark.parametrize("allowed", [(), tuple(ADAPTERS)], ids=["none may run open", "all may"])
+def test_a_secret_nobody_can_see_opens_no_channel(provider, allowed, secret, caplog):
+    with caplog.at_level(logging.WARNING, LOG):
+        channel = build(row(provider, secret=secret), allow_unverified=allowed)
+    assert lines(caplog) == [f"event=channel_secret_missing provider={provider} tenant_sha=sha-f"]
+    for sent in ({}, headers(secret=""), headers(secret=secret), headers(secret=secret.strip()), headers()):
+        assert channel.verify(headers=sent, body=BODY) is False
+    # a real one is given to the adapter as it was written, whatever is around it
+    padded = f" {SECRET}\u200b"
+    assert build(row(provider, secret=padded), allow_unverified=allowed).verify(
+        headers=headers(secret=padded), body=BODY) is True
+
+
+@pytest.mark.parametrize("token", ["", *UNSEEN], ids=ascii)
+def test_a_token_nobody_can_see_is_no_token(token, caplog):
+    """An adapter does not take a row with none, and a channel that looks live and can send nothing is a place to
+    send to for whoever asks the registry."""
+    for provider in sorted(set(ADAPTERS) - {"web"}):
+        with caplog.at_level(logging.WARNING, LOG):
+            assert build(row(provider, token=token)) is None
+        assert lines(caplog) == [f"event=channel_build_failed provider={provider} tenant_sha=sha-f error=GatewayError"]
+        caplog.clear()
+    assert build(row("web", token=token)) is not None, "the widget has no request of its own"
+
+
+def test_what_answers_the_cloud_apis_handshake_is_no_blank_either():
+    for word, answer in (("\u200b ", None), ("", None), ("v-1", "9")):
+        channel = build(row("meta", verify_token=word))
+        assert channel.verify_subscription(mode="subscribe", token=word, challenge="9") == answer
+
+
 def test_one_name_is_not_a_collection_of_them():
     with pytest.raises(TypeError):
         build(row("web"), allow_unverified="telegram web")
