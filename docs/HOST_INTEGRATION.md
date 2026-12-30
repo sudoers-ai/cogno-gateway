@@ -1010,6 +1010,10 @@ What keeps a message from the wrong person is this, and all of it is the host's:
   notifier. `None` and a bare `False` are doubts, and **a conversation begins only with a notice the channel
   accepted**: with a sender that answers nothing none ever begins, and each ends after five minutes.
   `RelayOptions(confirm_in_doubt=True)` reads a doubt as accepted, and then a message may reach the next contact.
+- **`send` may be told in which session the contact wrote.** Each person is on a channel of their own, and a contact
+  whom your directory does not hold has nothing that says which, except the `session_id` you gave `start`. Give the
+  sender an `on_thread(recipient, text, session_id)` beside its plain call: every text to the contact goes through
+  it, and every text to the attendant through the plain one.
 - **Ids are text**, in every call and in the store. `relay` and `in_handoff` raise `ValueError` for a number: it
   would match no row, and the agent would answer somebody who is with a person.
 - **Read the whole outcome, not only whether it is true.** `late` is true, because no turn runs, and its

@@ -45,6 +45,10 @@
 - **`ingress.capabilities.was_forwarded` and `proof_is_a_header`.** The first says that the provider marked a message
   as passed on. The second, that a provider proves a delivery by a header, so that a wrong secret is refused before
   the body is read.
+- **A hand-off can say in which session a contact wrote.** A `send` that has `on_thread(recipient, text, session_id)`
+  is called by it for every text to the contact, with the `session_id` that `HumanRelay.start` was given; a host finds
+  their channel by it when no directory holds them. The attendant's texts, a conversation opened with no session and a
+  sender without `on_thread` go as before.
 - **`cogno_gateway.rooms.live`: a bot that may speak in a group room without being called, and when it does not.**
   Import each module by its path. New log events in `LOGGING.md`, none with a room, a person or a text in it.
   - `turn`: `Unasked.hear` leaves the marks of every line (the team wrote, somebody asked for silence, somebody told
