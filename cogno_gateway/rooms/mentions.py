@@ -1,7 +1,8 @@
 """
-cogno_gateway.rooms.mentions — who a message to a room may @-mention, and where the mark goes.
+cogno_gateway.rooms.mentions — who a message to a room may @-mention, where the mark goes, and what the
+bot's own mention reads as.
 
-Two rules, and they are why this is a module and not a line at each send:
+Two rules about marking somebody, and they are why this is a module and not a line at each send:
 
 * **WHO is one function**, :func:`allowed`: the author of the turn, or people a team member NAMED in a
   send of their own; always members of THAT room; never everyone. Only the ceiling is per send.
@@ -18,13 +19,20 @@ token nor a token without its mark. Nothing to mark means the same text, byte fo
 one name: a notice that writes it calls neither, and :func:`named_in_notice` says between whom the doubt is,
 for the caller to ask. Reading a name inside a text (folding accents, whole words) is the host's, and arrives
 as :class:`NameReader`.
+
+**The bot's own mention reads as the name of who speaks there.** Inside a WhatsApp text a mention is a
+NUMBER, which the members see as a name and a model reads as a third person. :func:`own_mention_as_name`
+writes the name in its place: in a line on its way to a model, and in what a model wrote on its way to the
+room. Nobody else's mention is touched.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import AbstractSet, Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence
 
+from cogno_gateway.ingress.ids import AmbiguousId, normalize_whatsapp_id
 from cogno_gateway.rooms._numbers import finite, whole
 from cogno_gateway.types import MAX_MENTIONS, Mention
 
@@ -35,10 +43,12 @@ __all__ = [
     "VOCATIVE_LEAD_WORDS",
     "allowed",
     "as_vocative",
+    "carries_own_mention",
     "lead_with",
     "mark_line",
     "named_in_notice",
     "notice_cap",
+    "own_mention_as_name",
     "place_named",
 ]
 
@@ -323,3 +333,52 @@ def mark_line(marks: "Sequence[Mention]", *, templates: "Mapping[str, str]", lan
         return ""
     template = templates[language if language in templates else fallback]
     return template.replace("{names}", ", ".join(who))
+
+
+#: "@<digits>" as a WHOLE word: how WhatsApp writes a mention inside a text. A "+", and the domain that the
+#: channel never writes there and a model may, are part of it. With a word right before it the "@" belongs to
+#: an address, and after a "/" to a link: neither is a mention.
+_ID_TOKEN = re.compile(r"(?<![\w@/])@(\+?\d+(?:@(?:lid|s\.whatsapp\.net))?)(?!\w)")
+
+
+def _who(value: str) -> str:
+    """The number, or the opaque id, that a WhatsApp id holds: a mention inside a text has no domain, so it
+    is compared without one. ``""`` for what the reader of a sender's number cannot read as one contact."""
+    try:
+        return normalize_whatsapp_id(value).partition("@")[0]
+    except AmbiguousId:
+        return ""
+
+
+def _own_tokens(text: str, own_ids: "Iterable[str]") -> "list[re.Match[str]]":
+    """The mentions of ``text`` that name one of ``own_ids``, the two compared WHOLE."""
+    if isinstance(own_ids, str):
+        raise ValueError("own_ids must be a collection of ids, not one string")
+    own = {_who(i) for i in own_ids if i} - {""}
+    return [m for m in _ID_TOKEN.finditer(text) if _who(m.group(1)) in own] if own else []
+
+
+def carries_own_mention(text: str, own_ids: "Iterable[str]") -> bool:
+    """Does ``text`` mention the bot by one of its ids? For a caller that reads the name only then."""
+    return bool(_own_tokens(text, own_ids))
+
+
+def own_mention_as_name(text: str, own_ids: "Iterable[str]", name: str) -> str:
+    """``text`` with the bot's own mention written as ``name``, which is what the members read there.
+
+    ``own_ids`` are the bot's ids in THAT room: ``bot_lid`` of its
+    :class:`~cogno_gateway.groups.registry.Group`. With none known, or none of them in the text, ``text``
+    itself comes back. Another member's mention never moves, and an id that only starts like the bot's is
+    another member's.
+
+    With no ``name`` the mention goes, and the blank before it with it. A text that is nothing but the mention
+    stays as it was: an empty one says less. It never raises over what somebody wrote."""
+    out, at = "", 0
+    for m in _own_tokens(text, own_ids):
+        before = text[at:m.start()]
+        out += before + name if name else before.rstrip(" \t")
+        at = m.end()
+    if not at:
+        return text
+    out += text[at:]
+    return out if name else out.strip() or text

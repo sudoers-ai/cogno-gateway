@@ -12,10 +12,12 @@ from cogno_gateway.rooms.mentions import (
     NamedMembers,
     allowed,
     as_vocative,
+    carries_own_mention,
     lead_with,
     mark_line,
     named_in_notice,
     notice_cap,
+    own_mention_as_name,
     place_named,
 )
 from cogno_gateway.types import MAX_MENTIONS, Mention
@@ -262,3 +264,86 @@ def test_a_name_the_reader_made_up_is_nobodys():
 
     said = named_in_notice("Ana, come", [Candidate("7", "Ana")], Inventive())
     assert [c.user_id for c in said.members] == ["7"] and said.ambiguous == ()
+
+
+# ── the bot's own mention ─────────────────────────────────────────────────────────────────────────
+PHONE, LID, OTHER = f"55110000{7:05d}", f"9900{7:011d}", f"9900{8:011d}"      # the bot by its two ids; a member
+OWN = (f"{LID}@lid", f"{PHONE}:3@s.whatsapp.net")                             # as a provider writes them
+
+
+@pytest.mark.parametrize("text, out", [
+    pytest.param(f"@{LID}, what time is it?", "Leaf, what time is it?", id="opening a line"),
+    pytest.param(f"ask @{LID} about it", "ask Leaf about it", id="inside a line"),
+    pytest.param(f"@+{PHONE} hi", "Leaf hi", id="with a plus"),
+    pytest.param(f"hi @{LID}@lid!", "hi Leaf!", id="with the domain of an opaque id"),
+    pytest.param(f"hi @{PHONE}@s.whatsapp.net", "hi Leaf", id="with the domain of a phone"),
+    pytest.param(f"@{LID} and (@+{PHONE})", "Leaf and (Leaf)", id="two in one text"),
+    pytest.param(f"@{LID}@{LID}", f"Leaf@{LID}", id="the second glued to the first"),
+    pytest.param(f"@{LID}", "Leaf", id="alone"),
+    pytest.param(f"one\n@{LID}\ttwo", "one\nLeaf\ttwo", id="between a line break and a tab"),
+])
+def test_the_bots_own_mention_reads_as_its_name(text, out):
+    assert carries_own_mention(text, OWN) is True
+    assert own_mention_as_name(text, OWN, "Leaf") == out
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(f"write to leaf@{LID} today", id="an address"),
+    pytest.param(f"leaf_@{LID}", id="an address that ends in a mark"),
+    pytest.param(f"é@{LID}", id="an accented letter before"),
+    pytest.param(f"https://example.test/@{LID}/posts", id="a link"),
+    pytest.param(f"@@{LID}", id="a second at"),
+    pytest.param(f"@{LID}a", id="a letter after"),
+    pytest.param(f"@{LID}é", id="an accented letter after"),
+    pytest.param(f"@{OTHER}, what time is it?", id="another member"),
+    pytest.param(f"@{LID}0", id="an id that starts the same"),
+    pytest.param(f"@{LID[:-1]}", id="the start of the id"),
+    pytest.param(f"@0{LID}", id="an id that ends the same"),
+    pytest.param(f"@ {LID}", id="a blank inside"),
+    pytest.param(LID, id="no at"),
+    pytest.param("@", id="an at alone"),
+    pytest.param("", id="blank"),
+    pytest.param("nobody is called", id="no mention"),
+    pytest.param("@+" + "9" * 24, id="too long for a phone"),
+])
+def test_what_is_no_mention_of_the_bot_stays_as_it_was(text):
+    for name in ("Leaf", ""):
+        assert carries_own_mention(text, OWN) is False
+        assert own_mention_as_name(text, OWN, name) is text
+
+
+def test_another_members_mention_stays_beside_the_bots():
+    text = f"@{OTHER} asked @{LID}"
+    assert own_mention_as_name(text, OWN, "Leaf") == f"@{OTHER} asked Leaf"
+    assert own_mention_as_name(text, OWN, "") == f"@{OTHER} asked"
+
+
+@pytest.mark.parametrize("text, out", [
+    pytest.param(f"hi @{LID}, are you there?", "hi, are you there?", id="inside"),
+    pytest.param(f"@{LID} are you there?", "are you there?", id="opening"),
+    pytest.param(f"tell me  \t@{LID}", "tell me", id="closing"),
+    pytest.param(f"one\n@{LID} two", "one\n two", id="after a line break"),
+    pytest.param(f"@{LID}", f"@{LID}", id="alone"),
+    pytest.param(f" @{LID} ", f" @{LID} ", id="alone between blanks"),
+    pytest.param(f"@{LID} @{PHONE}", f"@{LID} @{PHONE}", id="nothing but mentions"),
+])
+def test_with_no_name_the_mention_goes_and_the_blank_before_it(text, out):
+    assert own_mention_as_name(text, OWN, "") == out
+
+
+def test_an_id_is_read_by_the_one_reader_and_compared_whole():
+    text = f"@{LID} and @{PHONE}"
+    for own, out in (([f"{LID}:12@lid"], f"Leaf and @{PHONE}"), ([LID], f"Leaf and @{PHONE}"),
+                     ([f"+{PHONE}"], f"@{LID} and Leaf"), (["", None, PHONE], f"@{LID} and Leaf")):
+        assert own_mention_as_name(text, own, "Leaf") == out
+    for nobody in ((), [""], [None], ["@lid"], [LID[:-1]], [f"{PHONE}/{LID}"]):
+        assert own_mention_as_name(text, nobody, "Leaf") is text
+        assert carries_own_mention(text, nobody) is False
+    for wrong in (LID, ""):                                    # its characters would be read as ids
+        with pytest.raises(ValueError, match="collection"):
+            own_mention_as_name(text, wrong, "Leaf")
+
+
+def test_a_name_is_written_as_it_is():
+    """It is no pattern: what a replacement would expand stays as it was typed."""
+    assert own_mention_as_name(f"@{LID}!", OWN, r"\1 \g<0> Leaf") == r"\1 \g<0> Leaf!"

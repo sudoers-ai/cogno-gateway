@@ -989,6 +989,74 @@ async def test_one_question_and_the_hosts_own_last_line():
     await quiet(bare, "empty", ran=1)
 
 
+BOT_THERE, MEMBER = f"9900{7:011d}", f"9900{8:011d}"        # the bot's id in the room, and a member's
+
+
+def a_club_that_knows_its_bot(**wired) -> "tuple[Club, list]":
+    """The room's row has the bot's own id, and the host tells the one name of a persona."""
+    club, asked = Club(), []
+
+    async def own_name(*args):
+        asked.append(args)
+        return "Broto" if args[1] == "BROTO" else "Folha"
+
+    club.group = club.row(bot_lid=f"{BOT_THERE}@lid")
+    club.wire(**{"own_name": own_name, **wired})
+    return club, asked
+
+
+@pytest.mark.parametrize("wrote, said, reads", [
+    (f"@{BOT_THERE}: o portão abre às sete.", "o portão abre às sete.", 1),
+    (f"Às sete, palavra da @{BOT_THERE}.", "Às sete, palavra da Folha.", 1),
+    (f"@{MEMBER} abre às sete com a @{BOT_THERE}.", f"@{MEMBER} abre às sete com a Folha.", 1),
+    (f"@{MEMBER} abre às sete.", f"@{MEMBER} abre às sete.", 0),
+    ("Folha: às sete.", "às sete.", 0),
+], ids=["as the label", "inside the text", "beside a member's", "a member's alone", "no mention"])
+async def test_its_own_mention_is_its_name_before_the_label_is_taken_off(wrote, said, reads):
+    club, asked = a_club_that_knows_its_bot()
+    club.reply.reply = wrote
+    assert await club.speak(QUESTION) and club.said == [said]
+    assert asked == [("club", "FOLHA")] * reads                        # the name is read only when it is needed
+
+
+async def test_the_name_is_of_whoever_answered():
+    club, asked = a_club_that_knows_its_bot()
+    for persona, said in (("BROTO", "Fale com a Broto."), ("", "Fale com a Folha."), (7, "Fale com a Folha.")):
+        club.reply = SimpleNamespace(reply=f"Fale com a @{BOT_THERE}.", stop_reason="done", persona_id=persona)
+        assert await club.speak(QUESTION) and club.said[-1] == said
+        club.clock.now += 3600
+    assert asked == [("club", "BROTO"), ("club", "FOLHA"), ("club", "FOLHA")]
+
+
+async def test_a_text_that_is_only_its_own_mention_says_nothing():
+    club, _ = a_club_that_knows_its_bot()
+    club.reply.reply = f"@{BOT_THERE}"
+    await quiet(club, "empty", ran=1)
+
+
+@pytest.mark.parametrize("answer", ["", None, 7], ids=["blank", "none", "a number"])
+async def test_with_no_name_its_own_mention_goes(answer):
+    async def own_name(*args):
+        return answer
+
+    for reader in (own_name, None):
+        club, _ = a_club_that_knows_its_bot(own_name=reader)
+        club.reply.reply = f"Combinado @{BOT_THERE}, às sete."
+        assert await club.speak(QUESTION) and club.said == ["Combinado, às sete."]
+
+
+async def test_a_name_that_could_not_be_read_is_silence(caplog):
+    club, _ = a_club_that_knows_its_bot(own_name=aboom)
+    club.reply.reply = f"Fale com a @{BOT_THERE}."
+    await quiet(club, "names_unreadable", ran=1)
+    assert "event=group_engage_step_failed op=own_name error=RuntimeError" in [
+        r.getMessage() for r in caplog.records]
+    assert BOT_THERE not in caplog.text and SECRET not in caplog.text
+    club.clock.now += 3600
+    club.reply.reply = "Às sete."                                          # and with no mention nobody asks
+    assert await club.speak(QUESTION) and club.said == ["Às sete."]
+
+
 async def test_only_an_answer_may_name_somebody():
     club = Club()
     await club.lively()
