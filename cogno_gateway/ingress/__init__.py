@@ -7,7 +7,9 @@ message belongs to, who the sender is, and when a burst of short messages is one
 
 * :mod:`~cogno_gateway.ingress.ids` — the conversation key, one derivation for whoever reads and whoever
   writes;
-* :mod:`~cogno_gateway.ingress.capabilities` — what a channel can show, fetch or react to;
+* :mod:`~cogno_gateway.ingress.capabilities` — what a channel can show, fetch or react to, how it proves a
+  delivery, and what a message says about itself;
+* :mod:`~cogno_gateway.ingress.ceiling` — how much of what one sender wrote is read;
 * :mod:`~cogno_gateway.ingress.deliveries` — the state of one delivery, its log marks, its hand-over to a
   background task;
 * :mod:`~cogno_gateway.ingress.window` — the short wait that joins a burst into one turn;

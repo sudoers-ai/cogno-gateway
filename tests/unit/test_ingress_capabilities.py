@@ -4,7 +4,18 @@ from types import SimpleNamespace as Row
 
 import pytest
 
-from cogno_gateway import GroupJoin, InboundMessage, JoinedMember, Membership, MessageKind
+from cogno_gateway import (
+    ChannelConfig,
+    EvolutionChannel,
+    GroupJoin,
+    InboundMessage,
+    JoinedMember,
+    Membership,
+    MessageKind,
+    TelegramChannel,
+    WebChannel,
+    WhatsAppCloudChannel,
+)
 from cogno_gateway.ingress.capabilities import (
     CARD_ID_CHANNELS,
     CHANNEL_UNKNOWN,
@@ -14,10 +25,12 @@ from cogno_gateway.ingress.capabilities import (
     extension_for_mime,
     is_group_join,
     is_membership,
+    proof_is_a_header,
     provider_inlines_webhook_media,
     reaction_recipient,
     reacts,
     renders_buttons,
+    was_forwarded,
 )
 from cogno_gateway.ingress.registry import ChannelRegistry
 
@@ -54,6 +67,15 @@ def test_buttons_reach_the_screen(channel, provider, shown):
 ])
 def test_only_the_unofficial_api_sends_the_file_in_the_webhook(provider, large):
     assert provider_inlines_webhook_media(provider) is large
+
+
+@pytest.mark.parametrize("provider,header", [
+    ("telegram", True), (" Telegram", True), ("web", True), ("whatsapp_evo", True), ("Evolution", True),
+    ("whatsapp", True), ("whatsapp_cloud", False), ("cloud", False), ("META", False), ("signal", False),
+    ("", False), (None, False),
+])
+def test_which_provider_proves_a_delivery_by_a_header(provider, header):
+    assert proof_is_a_header(provider) is header
 
 
 @pytest.mark.parametrize("group", [True, False])
@@ -109,3 +131,87 @@ def test_events_that_are_nobodys_message():
     assert not is_group_join(event(MessageKind.GROUP_JOIN, group_join=GroupJoin(members=())))
     assert not is_group_join(event(MessageKind.GROUP_JOIN))
     assert not is_group_join(event(MessageKind.TEXT, group_join=GroupJoin(members=(JoinedMember("7"),))))
+
+
+# ── a message that was passed on ──
+CONFIG = ChannelConfig(token="t", base_url="https://api.example.test", instance="one")
+
+
+def by_evolution(message, kind="extendedTextMessage", **beside):
+    return EvolutionChannel(CONFIG).parse_inbound({"event": "messages.upsert", "data": {
+        "key": {"remoteJid": "77@lid", "id": "m1"}, "messageType": kind, "message": message, **beside}})
+
+
+def by_cloud(**fields):
+    return WhatsAppCloudChannel(CONFIG).parse_inbound({"entry": [{"changes": [{"value": {"messages": [
+        {"from": "77", "id": "m1", "type": "text", "text": {"body": "hi"}, **fields}]}}]}]})
+
+
+def by_telegram(**fields):
+    return TelegramChannel(CONFIG).parse_inbound({"message": {
+        "message_id": 1, "chat": {"id": 7, "type": "private"}, "text": "hi", **fields}})
+
+
+def typed(**context):
+    return {"extendedTextMessage": {"text": "hi", "contextInfo": context}}
+
+
+PASSED_ON = {
+    "evolution, in the message": lambda: by_evolution(typed(isForwarded=True)),
+    "evolution, by its count alone": lambda: by_evolution(typed(forwardingScore=3)),
+    "evolution, in a picture": lambda: by_evolution(
+        {"imageMessage": {"caption": "hi", "contextInfo": {"isForwarded": True}}}, "imageMessage"),
+    "evolution, beside the message": lambda: by_evolution(
+        {"conversation": "hi"}, "conversation", contextInfo={"isForwarded": True}),
+    "cloud": lambda: by_cloud(context={"forwarded": True}),
+    "cloud, many times": lambda: by_cloud(context={"frequently_forwarded": True}),
+    "telegram, its origin": lambda: by_telegram(forward_origin={"type": "user"}),
+    "telegram, its date": lambda: by_telegram(forward_date=1),
+    "telegram, a person": lambda: by_telegram(forward_from={"id": 8}),
+    "telegram, a chat": lambda: by_telegram(forward_from_chat={"id": 9}),
+    "telegram, a hidden name": lambda: by_telegram(forward_sender_name="A reader"),
+}
+WRITTEN_THERE = {
+    "evolution": lambda: by_evolution({"conversation": "hi"}, "conversation"),
+    "evolution, marks that say no": lambda: by_evolution(typed(isForwarded=False, forwardingScore=0)),
+    "evolution, quoting one that was": lambda: by_evolution(typed(
+        stanzaId="m0", quotedMessage=typed(isForwarded=True))),
+    "cloud": lambda: by_cloud(),
+    "cloud, an answer": lambda: by_cloud(context={"from": "78", "id": "m0"}),
+    "telegram": lambda: by_telegram(),
+    "telegram, quoting one that was": lambda: by_telegram(
+        reply_to_message={"message_id": 0, "text": "hi", "forward_date": 1}),
+    "web": lambda: WebChannel().parse_inbound({"session_id": "7", "message": "forward_date"}),
+}
+
+
+@pytest.mark.parametrize("said", sorted(PASSED_ON))
+def test_the_provider_marks_a_message_that_was_passed_on(said):
+    assert was_forwarded(PASSED_ON[said]()) is True
+
+
+@pytest.mark.parametrize("said", sorted(WRITTEN_THERE))
+def test_a_message_with_no_mark_was_written_there(said):
+    assert was_forwarded(WRITTEN_THERE[said]()) is False
+
+
+class Unreadable(dict):
+    def get(self, *_):
+        raise RuntimeError("no such field")
+
+
+@pytest.mark.parametrize("raw", [
+    None, "forwarded", 7, [{"forward_date": 1}], {"message": [typed(isForwarded=True)]},
+    {"message": {"extendedTextMessage": ["isForwarded"]}},
+    {"message": {"extendedTextMessage": {"contextInfo": ["isForwarded"]}}},
+    {"contextInfo": [{"isForwarded": True}]}, {"context": "forwarded"}, Unreadable(forward_date=1),
+    {"message": {"a": Unreadable()}}, {"context": Unreadable()},
+], ids=["none", "a text", "a number", "a list", "a list for the message", "a list for its text",
+        "a list for its context", "a list beside it", "a text for the context", "one that raises",
+        "a part that raises", "a context that raises"])
+def test_a_payload_that_is_not_as_expected_has_no_mark(raw):
+    assert was_forwarded(InboundMessage("whatsapp", "s", raw=raw)) is False
+
+
+def test_something_that_is_no_message_has_no_mark():
+    assert was_forwarded(None) is False and was_forwarded(Row()) is False

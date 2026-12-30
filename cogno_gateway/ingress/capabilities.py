@@ -8,7 +8,7 @@ provider names (:data:`cogno_gateway.ingress.ids.PROVIDER_FAMILY`), so two calle
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from cogno_gateway.ingress.ids import CLOUD_API_PROVIDERS, PROVIDER_FAMILY, channel_family, is_cloud_api
 
@@ -22,10 +22,12 @@ __all__ = [
     "extension_for_mime",
     "is_group_join",
     "is_membership",
+    "proof_is_a_header",
     "provider_inlines_webhook_media",
     "reaction_recipient",
     "reacts",
     "renders_buttons",
+    "was_forwarded",
 ]
 
 #: Channels where a tap reports the id of the BOT's card and not one of its own, so every tap on one card
@@ -89,6 +91,16 @@ def provider_inlines_webhook_media(provider: str) -> bool:
     return channel_family(provider) == "whatsapp" and not is_cloud_api(provider)
 
 
+def proof_is_a_header(provider: str) -> bool:
+    """Whether this provider proves a delivery by a secret in a HEADER: Telegram, the web widget, and the
+    unofficial WhatsApp API by any of its names. Then a wrong one is refused before the body is read, with
+    ``channel.verify(headers=headers, body=b"")``.
+
+    ``False`` for the Cloud API, which signs the BODY, and for a provider nobody knows: their body is read
+    first, under its cap, and verified after."""
+    return channel_family(provider) in ("telegram", "web") or provider_inlines_webhook_media(provider)
+
+
 def reacts(channel_name: str, provider: str, *, group: bool) -> bool:
     """Whether an answer may be an emoji reaction here. Telegram, and WhatsApp through Evolution by a name
     that says so; a group takes one too, since :class:`~cogno_gateway.types.Reaction` names the author. Not
@@ -125,3 +137,31 @@ def is_membership(msg: Any) -> bool:
 def is_group_join(msg: Any) -> bool:
     """Somebody else joined a room (``MessageKind.GROUP_JOIN``), and the event says who."""
     return _kind(msg) == "group_join" and bool(getattr(getattr(msg, "group_join", None), "members", ()))
+
+
+# ── what a message says about itself ──────────────────────────────────────────────────
+#: Where each provider says that a message was passed on: in the ``contextInfo`` of a WhatsApp message, in the
+#: ``context`` of a Cloud API one, and beside the text on Telegram.
+_FORWARDED_IN_CONTEXT = ("isForwarded", "forwardingScore", "forwarded", "frequently_forwarded")
+_FORWARDED_ON_TELEGRAM = ("forward_origin", "forward_date", "forward_from", "forward_from_chat",
+                          "forward_sender_name")
+
+
+def was_forwarded(msg: Any) -> bool:
+    """Did the provider mark this message as passed on: written before, and maybe by somebody else?
+
+    Read off the payload the provider sent (``InboundMessage.raw``). That object is not ours, so whatever in
+    it is not as expected is "no mark", never an error."""
+    try:
+        raw = msg.raw
+        if not isinstance(raw, Mapping):
+            return False
+        inner = raw.get("message")
+        parts = inner.values() if isinstance(inner, Mapping) else ()
+        contexts = [raw.get("contextInfo"), raw.get("context"),
+                    *(part.get("contextInfo") for part in parts if isinstance(part, Mapping))]
+        return (any(raw.get(key) for key in _FORWARDED_ON_TELEGRAM)
+                or any(one.get(key) for one in contexts if isinstance(one, Mapping)
+                       for key in _FORWARDED_IN_CONTEXT))
+    except Exception:  # noqa: BLE001 — see above
+        return False

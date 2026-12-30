@@ -15,10 +15,13 @@ from cogno_gateway import (
     ChunkPacing,
     EvolutionChannel,
     GatewayError,
+    OutboundMessage,
+    SendResult,
     TelegramChannel,
     WebChannel,
     WhatsAppCloudChannel,
 )
+from cogno_gateway.ingress.capabilities import proof_is_a_header
 from cogno_gateway.ingress.factory import (
     KNOWN_PROVIDERS,
     ChannelChangeRef,
@@ -31,6 +34,9 @@ from cogno_gateway.ingress.factory import (
 from cogno_gateway.ingress.registry import ChannelRegistry
 from cogno_gateway.ingress.stored import InMemoryChannelConfigStore, StoredChannelConfig
 from cogno_gateway.outbound_address import OutboundGuard
+from cogno_gateway.relay.send_ledger import LedgerSettings, SendLedger, wrap_channel
+
+from tests.unit.relay_doubles import FakeRedis
 
 LOG = "cogno_gateway.ingress.factory"
 SECRET = "s3cr3t-lock"
@@ -102,6 +108,9 @@ def test_the_adapter_of_a_provider_and_what_it_authenticates(provider):
     assert channel.verify(headers=headers(secret="wrong"), body=BODY) is False
     other_body_passes = channel.verify(headers=headers(), body=b"another body")
     assert other_body_passes is (proves == "the caller")
+    # so before a body is read a wrong secret can be told from a right one, or it cannot
+    assert channel.verify(headers=headers(), body=b"") is proof_is_a_header(provider) is other_body_passes
+    assert channel.verify(headers=headers(secret="wrong"), body=b"") is False
 
 
 SAYS = {
@@ -475,6 +484,38 @@ async def test_a_start_and_a_sync_put_the_hosts_layer_around_every_channel():
     # with a layer that fails, neither of them opens a channel without it
     assert await sync_channel(registry, store, "fern", "telegram", build=live, wrap=lambda c, t: None) is False
     assert (await build_registry(store, build=live, wrap=lambda c, t: None)).keys() == []
+
+
+async def test_the_last_layer_a_host_puts_is_the_first_a_send_meets_on_every_registration():
+    """One function holds every layer. With a guard put after the ledger, a send that the guard refuses never
+    reaches the ledger, for a channel that was there at the start and for one that was saved again."""
+    redis = FakeRedis()
+    ledger = SendLedger(redis, LedgerSettings(sent_id_s=90, sending_s=30, pause_s=200, lines_s=500, lines_max=3,
+                                              line_chars=10, held_s=400, held_max=2, held_chars=12, retry_s=25),
+                        canonical=lambda channel, who: who, clock=lambda: redis.now, digest=lambda value: "sha")
+
+    class Refusing:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        async def send(self, recipient, message):
+            return SendResult(ok=False, error="held")
+
+    def layers(channel, tenant_id):
+        channel = wrap_channel(channel, ledger=ledger, tenant_id=tenant_id, armed=True,
+                               echoes=lambda name: name == "whatsapp").channel
+        return Refusing(channel)
+
+    store = await stored(row("whatsapp_evo", key="door-1"))
+    registry = await build_registry(store, build=live, wrap=layers)
+    for _ in range(2):
+        channel = registry.get("door-1").channel
+        assert (await channel.send("s", OutboundMessage(text="hi"))).error == "held" and redis.calls == []
+        assert channel.name == "whatsapp" and channel.verify(headers=headers(), body=b"") is True
+        assert await sync_channel(registry, store, "fern", "whatsapp", build=live, wrap=layers) is True
 
 
 async def test_a_change_is_live_at_once():
