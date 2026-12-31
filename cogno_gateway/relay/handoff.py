@@ -120,6 +120,11 @@ logger = logging.getLogger(__name__)
 #: ``(recipient, text)``: the channel's send, given by the host. What it answers is read by
 #: :func:`~cogno_gateway.relay.delivery.state_of`: a ``DeliveryState``, a ``SendOutcome``, a
 #: ``SendResult``. One that answers nothing leaves every message in doubt.
+#:
+#: A sender that also has ``on_thread(recipient, text, session_id)`` is called by it for every text to the
+#: CONTACT, with the ``session_id`` the conversation was opened with: it says which channel they wrote from, and
+#: a contact whom no directory holds has nothing else that does. A text to the attendant, and one of a
+#: conversation that was opened without a session, takes the plain call.
 Sender = Callable[[str, str], Awaitable[Any]]
 
 ACTIVE = "active"
@@ -1015,7 +1020,7 @@ class HumanRelay:
                      else self.store.active_by_id(row.tenant_id, row.id))
         if now is None or now.id != row.id or (now.announced_at is None) is not (row.announced_at is None):
             return DeliveryState.UNKNOWN
-        return await self._say(send, row.client_id, key, lang)
+        return await self._say(send, row.client_id, key, lang, thread=row.session_id)
 
     async def _from_attendant(self, row: Handoff, text: str, send: Sender,
                               language: "Optional[Callable[[], Awaitable[str]]]") -> RelayOutcome:
@@ -1027,7 +1032,8 @@ class HumanRelay:
         if before and self.commands.flat(before[-1]) == self.commands.flat(text):
             logger.info("event=relay_repeat_dropped tenant_sha=%s", self._sha(row.tenant_id))
             return RelayOutcome(True, "repeat")
-        state = await self._while_open(row, lambda: self._deliver(send, row.client_id, text, "client"))
+        state = await self._while_open(row, lambda: self._deliver(send, row.client_id, text, "client",
+                                                                  thread=row.session_id))
         if state is None:
             return self._too_late(row)
         if state is DeliveryState.NOT_SENT:
@@ -1296,17 +1302,19 @@ class HumanRelay:
 
     # ── inside ───────────────────────────────────────────────────────────────────────────────────
     async def _say(self, send: Sender, to: str, key: str, lang: str, *, courtesy: bool = False, again: bool = False,
-                   errors: "Optional[list[str]]" = None, **fields: object) -> DeliveryState:
+                   errors: "Optional[list[str]]" = None, thread: str = "", **fields: object) -> DeliveryState:
         side = "client" if key.endswith(("_client", "_client_paused")) else "agent"
         return await self._deliver(send, to, self.wording.say(key, lang, **fields), side, courtesy=courtesy,
-                                   again=again, errors=errors)
+                                   again=again, errors=errors, thread=thread)
 
     async def _deliver(self, send: Sender, to: str, text: str, side: str, *, courtesy: bool = False,
-                       again: bool = False, errors: "Optional[list[str]]" = None) -> DeliveryState:
+                       again: bool = False, errors: "Optional[list[str]]" = None,
+                       thread: str = "") -> DeliveryState:
         """One message, and what became of it. An error is one of the four states like any other, and what is
         left to do still happens. With ``again`` the caller sends once more what certainly did not go, so that
-        is no failure yet. ``errors`` gets the class of the error of what did not go."""
-        state, error, failed, answer = await self._attempt(send, to, text)
+        is no failure yet. ``errors`` gets the class of the error of what did not go. ``thread`` is the session
+        of a contact (:data:`Sender`)."""
+        state, error, failed, answer = await self._attempt(send, to, text, thread)
         if state is DeliveryState.NOT_SENT and again:
             return state
         if errors is not None and state is DeliveryState.NOT_SENT:
@@ -1321,11 +1329,12 @@ class HumanRelay:
         return state
 
     @staticmethod
-    async def _attempt(send: Sender, to: str,
-                       text: str) -> "tuple[DeliveryState, str, Optional[Exception], Any]":
+    async def _attempt(send: Sender, to: str, text: str,
+                       thread: str) -> "tuple[DeliveryState, str, Optional[Exception], Any]":
         """The state of one send, the class of its error or ``none``, the error with no text, the answer."""
         try:
-            answer = await send(to, text)
+            on_thread = getattr(send, "on_thread", None) if thread else None
+            answer = await (on_thread(to, text, thread) if callable(on_thread) else send(to, text))
             return state_of(answer), "none", None, answer
         except Exception as exc:  # noqa: BLE001 — whoever asks reads the state
             return state_of_failure(type(exc), failure_status(exc)), type(exc).__name__, without_text(exc), None
@@ -1333,8 +1342,8 @@ class HumanRelay:
     async def _goodbye(self, send: Sender, row: Handoff, key: str, paused_key: str, lang: str, name: str,
                        paused: bool) -> DeliveryState:
         if paused:
-            return await self._say(send, row.client_id, paused_key, lang)
-        return await self._say(send, row.client_id, key, lang, assistant=name)
+            return await self._say(send, row.client_id, paused_key, lang, thread=row.session_id)
+        return await self._say(send, row.client_id, key, lang, thread=row.session_id, assistant=name)
 
     async def _is_paused(self, paused: "Optional[Callable[[], Awaitable[bool]]]", tenant_id: str) -> bool:
         if paused is None:

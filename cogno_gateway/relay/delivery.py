@@ -80,9 +80,11 @@ class SendOutcome:
 
 
 #: What an error says when the request went out and its answer was lost: the message may be there, whatever
-#: else the same text says.
-_ANSWER_LOST = ("readtimeout", "writetimeout", "readerror", "writeerror", "remoteprotocolerror",
-                "server disconnected", "timed out")
+#: else the same text says. By the class of the error or in the words of the system ("[Errno 104] Connection
+#: reset by peer").
+_ANSWER_LOST = ("readtimeout", "writetimeout", "readerror", "writeerror", "remoteprotocolerror", "closeerror",
+                "server disconnected", "peer closed connection", "timed out", "connectionreset",
+                "connection reset", "brokenpipe", "broken pipe", "connectionaborted", "connection abort")
 #: A 500 or a 504, as the channels word it: at the start, or quoted by the HTTP client. The provider
 #: may have acted on the request before it broke, or its proxy stopped waiting for it.
 _ANSWER_UNSURE = re.compile(r"(?:^|')50[04]\b")

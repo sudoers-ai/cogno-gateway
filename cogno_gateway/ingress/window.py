@@ -186,7 +186,10 @@ class InboundWindow:
         and the caller drops it.
 
         ``notes`` are records of the file this message brought. ``out`` receives ``notes``, the burst's
-        (:meth:`PendingBurst.keep`), and ``team_closed``.
+        (:meth:`PendingBurst.keep`), ``team_closed``, and ``parts``: every text of the burst, in the order they
+        came, for whoever has to know which message a word was in. The joined text does not say it, because a
+        message may have a line break of its own. With no window (no wait, or a blank ``session_id``) nothing is
+        written into ``out``, and the text is one message.
 
         A blank ``session_id`` is nobody's conversation, so its text is returned as it came: joining two of
         those would put two people in one turn."""
@@ -226,6 +229,7 @@ class InboundWindow:
         if out is not None:
             out["team_closed"] = burst.team_closed
             out["notes"] = burst.notes
+            out["parts"] = [t for t in burst.texts if t]
         return "\n".join(t for t in burst.texts if t)
 
     async def _quiet(self, burst: PendingBurst) -> None:

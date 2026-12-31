@@ -31,6 +31,24 @@
   it out: the widget is open.
 
 ### Added
+- **The bot's own mention reads as the name of who speaks there.** Inside a WhatsApp text a mention is a number, and a
+  model reads the bot's own as a third person. `rooms.mentions.own_mention_as_name` writes the name in its place, or
+  takes the mention out when there is no name; `carries_own_mention` says whether there is one. Only a whole mention
+  of one of the bot's own ids moves: another member's, an address and a link stay as they are.
+  - `rooms.live.turn.Unasked` does it to what a turn wrote, before the speaker's label is taken off, with the name
+    that `own_name=` answers. A name that could not be read is silence, as every other doubt there is; without
+    `own_name=` the mention goes.
+- **`ingress.ceiling`: how much of what one sender wrote is read.** `bounded_message` for each message, the title of a
+  tapped option included, and `bounded_turn` for what one turn reads. Over the ceiling the beginning is read; under it
+  the same object comes back. The host gives both numbers. New log events: `inbound_text_cut`, `turn_text_cut`, with
+  the channel and the length.
+- **`ingress.capabilities.was_forwarded` and `proof_is_a_header`.** The first says that the provider marked a message
+  as passed on. The second, that a provider proves a delivery by a header, so that a wrong secret is refused before
+  the body is read.
+- **A hand-off can say in which session a contact wrote.** A `send` that has `on_thread(recipient, text, session_id)`
+  is called by it for every text to the contact, with the `session_id` that `HumanRelay.start` was given; a host finds
+  their channel by it when no directory holds them. The attendant's texts, a conversation opened with no session and a
+  sender without `on_thread` go as before.
 - **`cogno_gateway.rooms.live`: a bot that may speak in a group room without being called, and when it does not.**
   Import each module by its path. New log events in `LOGGING.md`, none with a room, a person or a text in it.
   - `turn`: `Unasked.hear` leaves the marks of every line (the team wrote, somebody asked for silence, somebody told
@@ -54,7 +72,7 @@
   dependency, and what loosens a rule is an option with a name.
   - `delivery`: what became of a send, in four answers: sent, rehearsed, not sent, or unknown. Only the
     first is true. `may_have_arrived` reads what a channel returned or raised, and an answer in no list is a
-    doubt.
+    doubt. So is a connection that broke after the request, whatever else the answer says.
   - `notifier.Notifier`: a notice, a file, a clip or a poll to a person or a room. It needs an `Address` the
     caller resolved and refuses one with no provider, a channel key that is gone, and a channel of another
     company or family. `prepare`, `on_sent`, `on_usage`, `on_told` and `keep_note` are the host's, and none
@@ -128,18 +146,23 @@
     `g:<room>:<somebody>`, a WhatsApp id that is not clearly one contact) is refused with `AmbiguousId`. One
     number with its country code has one key, whatever its punctuation and whatever device sent it. A number
     and the opaque id that hides it are two ids and two keys, and so are a Brazilian number with and without
-    the ninth digit.
+    the ninth digit. The space around an id is not of the id, on any channel.
   - `webhook_keys`, `registry`, `stored`: random keys, compared in constant time, that belong to one tenant.
     A blank key opens nothing, and a key that two channels claim opens for neither, whatever the order they
-    were read in. Two spellings of one provider that differ by case are one channel.
-  - `factory`: from a stored row to a live channel. With no secret the channel rejects every delivery; an
-    address typed into a row is called only through the guard the host passes; the error for credentials that
-    cannot be read holds nothing of them, in its text or in the package's frames of its traceback; one bad row
-    never stops the others. `sync_channel` puts a saved, disabled or re-keyed channel into effect at once.
+    were read in. Two spellings of one provider that differ by case are one channel. `ChannelRegistry.left_out`
+    says which enabled channels are not live, and `for_provider` sends nothing for a contact of one of them on the
+    only channel the tenant has left.
+  - `factory`: from a stored row to a live channel. With no secret the channel rejects every delivery, and so does
+    one whose secret is only characters no screen shows, whatever `allow_unverified` says. A token of those is no
+    token, and a channel that needs one is not built. An address typed into a row is called only through the guard
+    the host passes; the error for credentials that cannot be read holds nothing of them, in its text or in the
+    package's frames of its traceback; one bad row never stops the others. `sync_channel` puts a saved, disabled or
+    re-keyed channel into effect at once.
   - `deliveries`: an accepted delivery is logged and counted before its background task exists. A message id is
     logged as a digest.
   - `window`: messages sent in a burst become one turn, bounded in time and, if the host says so, in number.
-    `typing_keepalive` keeps the "typing…" indicator on for the length of the turn.
+    `out["parts"]` says which words came in which message. `typing_keepalive` keeps the "typing…" indicator on for the
+    length of the turn.
   - `directory`, `votes`, `capabilities`: who a sender is, which options a vote names, and what each channel
     can do. An option counts once per voter.
   - New log events: `inbound_accepted`, `inbound_window_slow_close`, `inbound_window_aborted`,

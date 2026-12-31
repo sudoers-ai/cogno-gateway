@@ -345,9 +345,9 @@ The key is the door and the secret is the lock: a channel stored without a secre
 delivery, until you name its provider in `allow_unverified`. A row whose `base_url` somebody typed, as every
 Evolution row has, is built only with a `guarded_class` (see *An address somebody else typed*).
 
-Import each part by its module: `window` joins a burst of messages into one turn, `deliveries` logs an accepted
-delivery before its background task exists, `directory` finds the contact behind a sender. What a host passes to
-each is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#8-many-tenants-one-webhook-route).
+Import each part by its module: `window` joins a burst of messages into one turn, `ceiling` bounds how much of
+what one sender wrote is read, `deliveries` logs an accepted delivery before its background task exists,
+`directory` finds the contact behind a sender. What a host passes to each is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#8-many-tenants-one-webhook-route).
 
 ## What a room remembers
 
@@ -381,6 +381,9 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+Inside a WhatsApp text the bot's own mention is a number. `mentions.own_mention_as_name` writes the name the members
+read there, in a line on its way to a model and in what a model wrote.
 
 `history` is the long store. It is off until the deployment and the room both turn it on, and then it keeps the text
 of a room for as many days as you say. **A message somebody deletes in the chat stays in it**: nothing here hears of

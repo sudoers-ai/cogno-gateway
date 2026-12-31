@@ -162,15 +162,18 @@ def same_whatsapp_id(a: str, b: str) -> bool:
 
 
 def canonical_sender_id(provider_or_channel: str, sender: str) -> str:
-    """The one spelling of a sender that goes into a key. Only WhatsApp writes one contact several ways
+    """The one spelling of a sender that goes into a key.
+
+    The space around an id is not of the id, on any channel: no provider sends one, and an id that somebody
+    pasted with it would be a second person. Beyond that only WhatsApp writes one contact several ways
     (:func:`normalize_whatsapp_id`, which may raise :class:`AmbiguousId`); every other id, and anything that
     is neither a phone nor an address, is returned as it came."""
-    if not sender or channel_family(provider_or_channel) != "whatsapp":
-        return sender
-    text = sender.strip()
-    if not text or ("@" not in text and _phone(text) is None):
-        return sender
-    return normalize_whatsapp_id(text)
+    who = sender.strip() if isinstance(sender, str) else sender
+    if not who or channel_family(provider_or_channel) != "whatsapp":
+        return who
+    if "@" not in who and _phone(who) is None:
+        return who
+    return normalize_whatsapp_id(who)
 
 
 def sender_sha(channel: Optional[str], sender: Optional[str], *, digest: Digest) -> str:

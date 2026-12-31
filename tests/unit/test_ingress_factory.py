@@ -15,10 +15,13 @@ from cogno_gateway import (
     ChunkPacing,
     EvolutionChannel,
     GatewayError,
+    OutboundMessage,
+    SendResult,
     TelegramChannel,
     WebChannel,
     WhatsAppCloudChannel,
 )
+from cogno_gateway.ingress.capabilities import proof_is_a_header
 from cogno_gateway.ingress.factory import (
     KNOWN_PROVIDERS,
     ChannelChangeRef,
@@ -31,6 +34,9 @@ from cogno_gateway.ingress.factory import (
 from cogno_gateway.ingress.registry import ChannelRegistry
 from cogno_gateway.ingress.stored import InMemoryChannelConfigStore, StoredChannelConfig
 from cogno_gateway.outbound_address import OutboundGuard
+from cogno_gateway.relay.send_ledger import LedgerSettings, SendLedger, wrap_channel
+
+from tests.unit.relay_doubles import FakeRedis
 
 LOG = "cogno_gateway.ingress.factory"
 SECRET = "s3cr3t-lock"
@@ -102,6 +108,9 @@ def test_the_adapter_of_a_provider_and_what_it_authenticates(provider):
     assert channel.verify(headers=headers(secret="wrong"), body=BODY) is False
     other_body_passes = channel.verify(headers=headers(), body=b"another body")
     assert other_body_passes is (proves == "the caller")
+    # so before a body is read a wrong secret can be told from a right one, or it cannot
+    assert channel.verify(headers=headers(), body=b"") is proof_is_a_header(provider) is other_body_passes
+    assert channel.verify(headers=headers(secret="wrong"), body=b"") is False
 
 
 SAYS = {
@@ -153,6 +162,43 @@ def test_only_the_providers_named_may_run_without_one(caplog):
     # a secret that IS configured is still checked
     assert build(row("web"), **allowed).verify(headers={}, body=BODY) is False
     assert build(row("web", secret=" "), **allowed).verify(headers={}, body=BODY) is False
+
+
+#: Texts that look set and show nothing.
+UNSEEN = ["  ", "\n", " \t\r\n", "\u00a0", "\u200b", "\u2060\u200d", "\ufeff ", "\x00", "\u202e\u00ad", "\u3000\u2003"]
+
+
+@pytest.mark.parametrize("secret", UNSEEN, ids=ascii)
+@pytest.mark.parametrize("provider", sorted(ADAPTERS))
+@pytest.mark.parametrize("allowed", [(), tuple(ADAPTERS)], ids=["none may run open", "all may"])
+def test_a_secret_nobody_can_see_opens_no_channel(provider, allowed, secret, caplog):
+    with caplog.at_level(logging.WARNING, LOG):
+        channel = build(row(provider, secret=secret), allow_unverified=allowed)
+    assert lines(caplog) == [f"event=channel_secret_missing provider={provider} tenant_sha=sha-f"]
+    for sent in ({}, headers(secret=""), headers(secret=secret), headers(secret=secret.strip()), headers()):
+        assert channel.verify(headers=sent, body=BODY) is False
+    # a real one is given to the adapter as it was written, whatever is around it
+    padded = f" {SECRET}\u200b"
+    assert build(row(provider, secret=padded), allow_unverified=allowed).verify(
+        headers=headers(secret=padded), body=BODY) is True
+
+
+@pytest.mark.parametrize("token", ["", *UNSEEN], ids=ascii)
+def test_a_token_nobody_can_see_is_no_token(token, caplog):
+    """An adapter does not take a row with none, and a channel that looks live and can send nothing is a place to
+    send to for whoever asks the registry."""
+    for provider in sorted(set(ADAPTERS) - {"web"}):
+        with caplog.at_level(logging.WARNING, LOG):
+            assert build(row(provider, token=token)) is None
+        assert lines(caplog) == [f"event=channel_build_failed provider={provider} tenant_sha=sha-f error=GatewayError"]
+        caplog.clear()
+    assert build(row("web", token=token)) is not None, "the widget has no request of its own"
+
+
+def test_what_answers_the_cloud_apis_handshake_is_no_blank_either():
+    for word, answer in (("\u200b ", None), ("", None), ("v-1", "9")):
+        channel = build(row("meta", verify_token=word))
+        assert channel.verify_subscription(mode="subscribe", token=word, challenge="9") == answer
 
 
 def test_one_name_is_not_a_collection_of_them():
@@ -477,6 +523,38 @@ async def test_a_start_and_a_sync_put_the_hosts_layer_around_every_channel():
     assert (await build_registry(store, build=live, wrap=lambda c, t: None)).keys() == []
 
 
+async def test_the_last_layer_a_host_puts_is_the_first_a_send_meets_on_every_registration():
+    """One function holds every layer. With a guard put after the ledger, a send that the guard refuses never
+    reaches the ledger, for a channel that was there at the start and for one that was saved again."""
+    redis = FakeRedis()
+    ledger = SendLedger(redis, LedgerSettings(sent_id_s=90, sending_s=30, pause_s=200, lines_s=500, lines_max=3,
+                                              line_chars=10, held_s=400, held_max=2, held_chars=12, retry_s=25),
+                        canonical=lambda channel, who: who, clock=lambda: redis.now, digest=lambda value: "sha")
+
+    class Refusing:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        async def send(self, recipient, message):
+            return SendResult(ok=False, error="held")
+
+    def layers(channel, tenant_id):
+        channel = wrap_channel(channel, ledger=ledger, tenant_id=tenant_id, armed=True,
+                               echoes=lambda name: name == "whatsapp").channel
+        return Refusing(channel)
+
+    store = await stored(row("whatsapp_evo", key="door-1"))
+    registry = await build_registry(store, build=live, wrap=layers)
+    for _ in range(2):
+        channel = registry.get("door-1").channel
+        assert (await channel.send("s", OutboundMessage(text="hi"))).error == "held" and redis.calls == []
+        assert channel.name == "whatsapp" and channel.verify(headers=headers(), body=b"") is True
+        assert await sync_channel(registry, store, "fern", "whatsapp", build=live, wrap=layers) is True
+
+
 async def test_a_change_is_live_at_once():
     registry = ChannelRegistry()
     store = await stored(row(key="old"), row("web", key="web-door"), row(tenant="moss", key="moss-door"))
@@ -489,6 +567,24 @@ async def test_a_change_is_live_at_once():
     assert await sync("fern", "telegram") is False
     assert registry.get("new") is None
     assert sorted(registry.keys()) == ["moss-door", "web-door"]           # nobody else's was touched
+
+
+async def test_an_enabled_row_that_did_not_open_is_remembered_until_it_does():
+    store = await stored(row("web", key="web-door"), row("telegram", key=""), row("whatsapp_evo", "{", key="evo"),
+                         row("signal", tenant="moss", key="signal-door"), row("telegram", tenant="reed", enabled=False))
+    registry = await build_registry(store, build=live)
+    assert registry.keys() == ["web-door"]
+    assert registry.left_out() == [("fern", "telegram"), ("fern", "whatsapp_evo"), ("moss", "signal")]
+    assert registry.for_provider("fern", "TELEGRAM") is registry.for_provider("fern", "WHATSAPP") is None
+    assert registry.for_provider("fern", "SIGNAL").provider == "web"          # that row is another tenant's
+    await store.upsert(row("telegram", key="tg"))                             # saved again, with a key
+    assert await sync_channel(registry, store, "fern", "telegram", build=live) is True
+    assert registry.left_out() == [("fern", "whatsapp_evo"), ("moss", "signal")]
+    await store.upsert(row("whatsapp_evo", "{", key="evo", enabled=False))    # and the other one is disabled
+    assert await sync_channel(registry, store, "fern", "whatsapp", build=live) is False
+    assert registry.left_out() == [("moss", "signal")]
+    assert register_row(registry, row(key="door-9"), build=live, wrap=lambda c, t: None) is False
+    assert ("fern", "telegram") in registry.left_out()
 
 
 async def test_a_migration_keeps_both_channels_of_the_family():

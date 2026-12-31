@@ -16,7 +16,8 @@ key exactly before it deletes it.
   erasure;
 * :mod:`~cogno_gateway.rooms.lock` — counting a call that found the room busy;
 * :mod:`~cogno_gateway.rooms.offtopic` — pausing whoever keeps leaving the subject;
-* :mod:`~cogno_gateway.rooms.mentions` — who a message may @-mention, and where the mark goes.
+* :mod:`~cogno_gateway.rooms.mentions` — who a message may @-mention, where the mark goes, and what the
+  bot's own mention reads as.
 
 Every number (how many lines, for how long), every word a person reads and every role name comes from
 the host: there is no default to inherit by accident. Import each module by its path.

@@ -39,8 +39,9 @@ class KeyLookup(Protocol):
 
 
 def is_blank(value: Any) -> bool:
-    """Whether ``value`` is no usable text: absent, empty, only spaces, or not text at all."""
-    return not isinstance(value, str) or not value.strip()
+    """Whether ``value`` is no usable text: absent, empty, not text at all, or only characters that no screen
+    shows (spaces, line breaks, the zero-width ones). A key, a secret or a token made of those is none."""
+    return not isinstance(value, str) or not any(c.isprintable() and not c.isspace() for c in value)
 
 
 def key_digest(key: str) -> bytes:

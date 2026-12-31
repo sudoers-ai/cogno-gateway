@@ -714,6 +714,36 @@ await sync_channel(registry, store, tenant_id, provider, build=build)          #
 - **What a passed check proves.** The Cloud API signs the body. Telegram, Evolution and the web widget send a
   shared secret, which proves the caller and not the body. In every case who wrote the message is a field of
   the body.
+- **Refuse a wrong secret before you read the body**, where the secret is in a header. The body is read after that,
+  under a cap of yours, and verified as always:
+
+  ```python
+  from cogno_gateway.ingress.capabilities import proof_is_a_header
+
+  if proof_is_a_header(entry.provider) and not entry.channel.verify(headers=headers, body=b""):
+      return 403
+  body = await read_at_most(request, your_cap)                      # both yours
+  if not entry.channel.verify(headers=headers, body=body):
+      return 403
+  ```
+
+- **Tell whoever runs the process which channels did not open.** `registry.left_out()` is every `(tenant, provider)`
+  whose row is enabled and has no live channel. A contact of one of those is not written to on the only channel the
+  tenant has left, where their id is somebody else's: `for_provider` answers `None`, and nothing is sent.
+- **Your own layer around the channels goes in `wrap`**, and in both functions: a layer given to `build_registry`
+  alone is gone after the next save. It is one function, so it holds all of them, and the last one you put is the
+  first one a send meets. Put the send ledger first and a guard after it, and a send that the guard refuses leaves
+  no mark in the ledger:
+
+  ```python
+  def layers(channel, tenant_id):
+      channel = wrap_channel(channel, ledger=ledger, tenant_id=tenant_id, armed=is_armed(tenant_id),
+                             echoes=lambda name: name == "whatsapp").channel
+      return my_guard(channel, tenant_id)
+
+  registry = await build_registry(store, build=build, wrap=layers, digest=my_digest)
+  await sync_channel(registry, store, tenant_id, provider, build=build, wrap=layers)
+  ```
 - **The key of a conversation is stored data, and it is one key per id, not per person.**
   `session_id_for(tenant_id, channel, sender)` gives the same text for one WhatsApp number with its country
   code, whatever its punctuation and whatever device it was sent from (with `00` or `(0)` in it, it is another
@@ -750,6 +780,13 @@ await sync_channel(registry, store, tenant_id, provider, build=build)          #
 - **`InboundWindow` has no default numbers.** `wait_s` is the quiet that ends a burst, `max_s` the limit while
   somebody is typing, `absolute_max_s` the limit for everything, and `max_messages` the most one turn joins:
   the next message opens another window.
+- **Say how much of what one sender wrote is read** (`cogno_gateway.ingress.ceiling`), twice. Call
+  `bounded_message(message, max_chars=...)` as soon as it is parsed, before anything reads the text, and
+  `bounded_turn(text, max_chars=..., channel=...)` right before the turn: a window joins several messages, and a
+  recording is text only after it was transcribed. Over the ceiling the beginning is read. Neither number has a
+  default.
+- **`was_forwarded(message)`** says that the provider marked it as passed on. What it asks for may be somebody
+  else's words, so do not take it for what its sender decided.
 - **`match_unstamped`** on `DirectoryChannelIdentityStore` lets a contact with no channel recorded match on
   any of them. A web visitor chooses its own id, so leave it off if your contacts hold phone numbers.
 - **`canonical_vote(options, selected, search_name=...)`** reads a poll vote by the exact option. Pass your own
@@ -826,6 +863,10 @@ sweep = history_expiry_sweeper(my_history_store, retention_days=30, loaded_reten
   no author when you say `team_send=True`. `named_in_notice` and `place_named` read names with your
   `NameReader`. A name of two members calls neither: `named_in_notice(...).ambiguous` says who they are, so that
   you can ask.
+- **The bot's own mention.** Inside a WhatsApp text it is a number, and a model reads a number as somebody else.
+  `own_mention_as_name(text, (group.bot_lid,), name)` writes the persona's name in its place, or takes the mention
+  out when `name` is blank. Pass through it a line on its way to a model, and what a model wrote on its way to the
+  room. If the name costs you a query, ask `carries_own_mention` first.
 
 `tests/integration/test_rooms_redis.py` runs the Redis buffer against a real server when
 `COGNO_GATEWAY_TEST_REDIS_URL` names one for tests, and is skipped without it.
@@ -846,6 +887,9 @@ sweep = history_expiry_sweeper(my_history_store, retention_days=30, loaded_reten
   the literal `False` opens; it is asked again before the send. `None` says that you have none.
 - **The keys.** Declare `LiveFamilies.table()` in your `RoomKeys`, or `Brakes` refuses to be built: the purges of a room
   and of a tenant have to reach these keys.
+- **Its own name.** `own_name(tenant_id, persona_id)` answers the ONE name of the persona, as a sentence may carry it.
+  A turn that wrote the bot's own mention is sent with that name, and without the mention when you give no reader.
+  `bot_names` is another question: every name the persona is called by, to know when a line is for it.
 - **Silence by default.** A store, a buffer, a name, a history or a clock that does not answer is a reason to be quiet.
   A mark the store did not take (`Heard.hush is False`) is kept by the process that heard it, for its whole span, and
   offered to the store again, for what is left, each time that process reads a brake of any room, until the store answers.
@@ -969,6 +1013,10 @@ What keeps a message from the wrong person is this, and all of it is the host's:
   notifier. `None` and a bare `False` are doubts, and **a conversation begins only with a notice the channel
   accepted**: with a sender that answers nothing none ever begins, and each ends after five minutes.
   `RelayOptions(confirm_in_doubt=True)` reads a doubt as accepted, and then a message may reach the next contact.
+- **`send` may be told in which session the contact wrote.** Each person is on a channel of their own, and a contact
+  whom your directory does not hold has nothing that says which, except the `session_id` you gave `start`. Give the
+  sender an `on_thread(recipient, text, session_id)` beside its plain call: every text to the contact goes through
+  it, and every text to the attendant through the plain one.
 - **Ids are text**, in every call and in the store. `relay` and `in_handoff` raise `ValueError` for a number: it
   would match no row, and the agent would answer somebody who is with a person.
 - **Read the whole outcome, not only whether it is true.** `late` is true, because no turn runs, and its

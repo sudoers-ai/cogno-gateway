@@ -172,6 +172,53 @@ def test_with_one_channel_the_stamp_does_not_matter():
         assert registry.for_provider("fern", stamp).provider == "web"
 
 
+@pytest.mark.parametrize("way", ["not built", "no key", "being read again", "a key of two"])
+def test_a_contact_of_a_channel_that_is_not_live_is_on_no_other(way):
+    """The tenant has ONE live channel, and the stamp names another of theirs that is enabled."""
+    registry = opened(fern__web="web", moss__web="web")
+    if way == "not built":
+        registry.claim("door-2", "fern", "WhatsApp_Evo")
+    elif way == "no key":
+        registry.leave_out("fern", "WhatsApp_Evo")
+    else:
+        registry.register("door-2", "fern", Adapter(name="whatsapp"), "whatsapp_evo")
+        assert registry.for_provider("fern", "WHATSAPP").provider == "whatsapp_evo" and registry.left_out() == []
+        if way == "being read again":
+            registry.close("fern", "whatsapp")
+        else:
+            claimed(registry, ("reed", "telegram"), key="door-2")
+    assert registry.left_out()[0] == ("fern", "whatsapp_evo") and registry.for_tenant("fern").provider == "web"
+    for stamp in ("WHATSAPP", "meta", " whatsapp_cloud "):
+        assert registry.for_provider("fern", stamp) is None
+    for stamp in ("web", "SIGNAL", "telegram", "", None):
+        assert registry.for_provider("fern", stamp).provider == "web"
+    assert registry.for_provider("moss", "WHATSAPP").provider == "web"         # another tenant's says nothing here
+    registry.withdraw("fern", "telegram")
+    registry.withdraw("moss", "whatsapp")
+    assert registry.for_provider("fern", "WHATSAPP") is None
+    registry.withdraw("fern", "whatsapp")                                      # disabled: nobody is there any more
+    assert registry.left_out() == [] and registry.for_provider("fern", "WHATSAPP").provider == "web"
+
+
+def test_one_live_channel_of_the_family_is_enough():
+    registry = opened(fern__whatsapp_evo="whatsapp")
+    registry.claim("door-2", "fern", "whatsapp_cloud")
+    registry.leave_out("fern", "meta")
+    assert registry.left_out() == [("fern", "meta"), ("fern", "whatsapp_cloud")]
+    assert registry.for_provider("fern", "WHATSAPP").provider == "whatsapp_evo"
+
+
+def test_a_channel_that_opens_is_no_longer_left_out():
+    registry = opened(fern__web="web")
+    registry.leave_out("fern", "Telegram")
+    registry.register("door-2", "fern", Adapter(name="telegram"), "TELEGRAM")
+    assert registry.left_out() == [] and registry.for_provider("fern", "telegram").provider == "telegram"
+    for blank in ("", " ", None):
+        with pytest.raises(ValueError):
+            registry.leave_out(blank, "telegram")
+    assert registry.left_out() == []
+
+
 def test_with_several_the_stamp_decides_and_nobody_guesses():
     registry = opened(fern__telegram="telegram", fern__whatsapp_evo="whatsapp")
     assert registry.for_provider("fern", "WHATSAPP").provider == "whatsapp_evo"

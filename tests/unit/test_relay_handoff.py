@@ -106,6 +106,20 @@ def answering(value):
     return _answer
 
 
+class Threaded:
+    """A sender that is also told in which session the contact wrote."""
+
+    def __init__(self, rig):
+        self.rig, self.told = rig, []
+
+    async def __call__(self, to, text):
+        return await self.on_thread(to, text, None)
+
+    async def on_thread(self, to, text, session_id):
+        self.told.append((to, text.split("|")[0], session_id))
+        return await self.rig.send(to, text)
+
+
 # ── who may be handed to a person ────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("role", ["SELLER", "owner", "visitor", "", None, "CLIENT;DROP"])
 async def test_only_a_listed_contact_is_handed_to_a_person(role, caplog):
@@ -1827,6 +1841,52 @@ def test_no_sentence_promises_that_a_person_will_answer():
         assert "will" not in said.split() and "answer you here" not in said and "is with you" not in said
     for key in ("opening_client", "queued_client", "promoted_client"):
         assert "I let a person know" in english.say(key, "en")
+
+
+# ── in which session a contact wrote ─────────────────────────────────────────────────────────────
+async def test_every_text_to_the_contact_goes_with_the_session_they_wrote_in():
+    """Every sentence there is for a contact, and what the attendant writes to them. The attendant's go without."""
+    rig = Rig()
+    send = Threaded(rig)
+    for gone in (None, answering(True)):
+        first = (await rig.start("cli", send=send, session_id="s-1", recent="r")).handoff
+        await rig.start("two", send=send, session_id="s-2")
+        await rig.write("cli", "good morning", send=send)
+        assert (await rig.write("Sable", "how can I help?", send=send)).delivery is S.SENT
+        await rig.relay_of.finish(await rig.store.active_by_id("acme", first.id), send=send, paused=gone)
+        await rig.start("cli", send=send, session_id="s-1")            # in line behind the second one
+        rig.now += 700
+        for clock in ("idle_ttl_s", "queue_ttl_s"):                    # one too long in line, then one silent
+            await rig.expire(send_for=answering(send), paused_for=gone, **{clock: None})
+    session = {"cli": "s-1", "two": "s-2", "Sable": None}
+    assert send.told and all(given == session[to] for to, _key, given in send.told)
+    heard = {key for to, key, _given in send.told if to != "Sable"}
+    assert heard == {k for k in TEXT_FIELDS if k.endswith(("_client", "_client_paused"))} | {"how can I help?"}
+
+
+async def test_a_sender_that_is_not_told_the_session_is_called_as_it_always_was():
+    rig = Rig()
+    await rig.start(session_id="s-1")                                  # a plain function has no `on_thread`
+    assert [to for to, _text in rig.said()] == ["Sable", "cli"]
+
+    async def plain(to, text):
+        return await rig.send(to, text)
+    plain.on_thread = None                                             # nor is an empty one a way to send
+    assert (await rig.start("two", send=plain, session_id="s-2")).client is S.SENT
+    unsaid = Rig()
+    send = Threaded(unsaid)
+    assert (await unsaid.start(send=send)).client is S.SENT            # opened with no session: the plain call
+    assert send.told == [("Sable", "opening", None), ("cli", "opening_client", None)]
+
+
+@pytest.mark.parametrize("answer, state", [(REFUSED, S.NOT_SENT), (LOST, S.UNKNOWN), (S.NOT_SENT, S.NOT_SENT)], ids=str)
+async def test_what_became_of_a_text_is_read_the_same_with_a_session(answer, state):
+    rig = Rig()
+    send = Threaded(rig)
+    await rig.start(send=send, session_id="s-1")
+    rig.answers["cli"] = answer
+    assert (await rig.write("Sable", "are you there?", send=send)).delivery is state
+    assert send.told[-1] == ("cli", "are you there?", "s-1")
 
 
 @pytest.mark.parametrize("answer, line", [

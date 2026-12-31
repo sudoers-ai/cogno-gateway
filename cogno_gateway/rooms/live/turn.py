@@ -22,8 +22,9 @@ brake off. An answer to the question the bot itself had just asked does not wait
 6. a mode fits (:func:`~cogno_gateway.rooms.live.modes.engage_mode`);
 7. a slot: the interval, the day, the hour. From here on an attempt was spent;
 8. the host's turn, for at most ``turn_limit_s``;
-9. what came back can be said: the turn completed, the text is not empty and stops at its first question, it
-   names nobody unless it answers a question, it repeats nothing, and meanwhile the bot said nothing else.
+9. what came back can be said: the turn completed, the bot's own mention in it is the persona's name, the text
+   is not empty and stops at its first question, it names nobody unless it answers a question, it repeats
+   nothing, and meanwhile the bot said nothing else.
    Then the word is claimed; nobody of the team wrote meanwhile, nobody asked for silence and nobody told
    sad news; and then it is sent.
 
@@ -82,6 +83,7 @@ from cogno_gateway.rooms.live.modes import (
     sad_news,
 )
 from cogno_gateway.rooms.live.reader import LineReader, up_to_first_question
+from cogno_gateway.rooms.mentions import carries_own_mention, own_mention_as_name
 from cogno_gateway.types import MessageKind
 
 __all__ = ["Heard", "NO_STOP", "OTHER_STOP", "Outcome", "REASONS", "Unasked"]
@@ -241,6 +243,10 @@ class Unasked:
     * ``sayable_stops`` — how a turn stops when its reply is meant to be read. Any other way is silence, and
       ``known_stops`` are those of them the log may name;
     * ``bot_label`` — how the bot's own line is signed in the room's buffer;
+    * ``own_name(tenant_id, persona_id)`` — the ONE name the persona goes by in the room, as a sentence may
+      carry it. It takes the place of the bot's own mention in what a turn wrote, by
+      :func:`~cogno_gateway.rooms.mentions.own_mention_as_name`, and is asked for only when the text has one.
+      With no reader, or a blank answer, the mention goes;
     * ``split_trailer(text)`` — ``(text, trailer)`` for a host that ends a reply with a line of its own, which
       is kept when the text is cut at its first question."""
 
@@ -253,6 +259,7 @@ class Unasked:
                  repeats: "Callable[[str, Sequence[RoomLine]], bool]", sayable_stops: "Iterable[str]",
                  known_stops: "Iterable[str]", bot_label: str,
                  split_trailer: "Optional[Callable[[str], tuple[str, str]]]" = None,
+                 own_name: "Optional[Callable[[str, str], Awaitable[str]]]" = None,
                  clock: "Callable[[], float]" = time.time) -> None:
         if isinstance(sayable_stops, str) or isinstance(known_stops, str):
             raise ValueError("the stops must be collections of words, not one string")
@@ -263,6 +270,7 @@ class Unasked:
         self._quiet_hours, self._history, self._row, self._repeats = quiet_hours, history, row, repeats
         self._sayable, self._known_stops = frozenset(sayable_stops), frozenset(known_stops)
         self._bot_label, self._split_trailer, self._clock = bot_label, split_trailer, clock
+        self._own_name = own_name
 
     # ── the marks a line leaves ──────────────────────────────────────────────────────────────────
     async def hear(self, *, tenant_id: str, group: Any, msg: Any, line: RoomLine, enabled: bool,
@@ -552,7 +560,9 @@ class Unasked:
         if not isinstance(whole_text, str) or _SAYS_SOMETHING.search(whole_text) is None:
             raise _Quiet(REASON_EMPTY)
         persona = getattr(reply, "persona_id", "")
-        names = await self._names(plan.where, plan.turn.group, persona if isinstance(persona, str) else "")
+        persona = persona if isinstance(persona, str) else ""
+        names = await self._names(plan.where, plan.turn.group, persona)
+        whole_text = await self._own_mention_named(plan.where, plan.turn.group, whole_text, persona)
         text = strip_speaker_label(whole_text, names, fold=self._reader.fold).strip()
         if self._reader.is_only_a_name(text, names):  # the label alone, and no line after it
             raise _Quiet(REASON_EMPTY)
@@ -572,6 +582,16 @@ class Unasked:
         if plan.mode in NO_REPEAT_MODES:
             await self._must_be_new(plan, text)
         return text
+
+    async def _own_mention_named(self, where: Where, group: Any, text: str, persona_id: str) -> str:
+        """The text with the bot's own mention as the name of who speaks. A name that could not be read is a
+        doubt like any other: nothing is said."""
+        own_ids = (str(getattr(group, "bot_lid", "") or ""),)
+        if not carries_own_mention(text, own_ids):
+            return text
+        name = "" if self._own_name is None else await _step(
+            "own_name", REASON_NAMES_UNREADABLE, self._own_name, where[0], persona_id or group.persona_id)
+        return own_mention_as_name(text, own_ids, name if isinstance(name, str) else "")
 
     async def _must_be_new(self, plan: _Plan, text: str) -> None:
         said = await _step("bot_lines", REASON_HISTORY_UNREADABLE, self._bot_lines, plan)

@@ -145,7 +145,7 @@ veja `cogno/core/logging.py` no host como referência.
   raises or answers something that is no address. The address, the host name and what
   it resolved to never go in: the first two are the customer's, and the third is a map of the network. A
   host that names the tenant some other way passes its own `on_refused` and this line is not written.
-- **`cogno_gateway.ingress` logs ten events, and no line of it carries a webhook key, a secret, an address or
+- **`cogno_gateway.ingress` logs twelve events, and no line of it carries a webhook key, a secret, an address or
   a person's id in clear.** A tenant is `tenant_sha=` and a conversation `session_sha=`: the digest the host's
   `digest` makes, or `-`. `error=` is an exception's class. `provider=` and `family=` are one plain word, or
   `-` for a stored value that is not one.
@@ -158,6 +158,9 @@ veja `cogno/core/logging.py` no host como referência.
     stopped waiting for its owner, so the two may be answered out of order. WARNING on
     `event=inbound_window_aborted` (`session_sha=`, `buffered=`): the process stopped with messages waiting;
     the provider was already answered, so that many texts are lost.
+  - WARNING on `event=inbound_text_cut` and on `event=turn_text_cut` (`channel=`, `chars=<n>`): one message, or
+    what one turn was about to read, was longer than the host's ceiling, and only its beginning is read.
+    `chars=` is how long it was, and what it said is on no line.
   - WARNING on `event=webhook_key_claimed_twice` (`key_sha=`, `claims=<n>`, `tenant_sha=<a>,<b>`,
     `error=WebhookKeyCollision`): that many channels hold one webhook key, so it opens for none of them until
     one is left. `key_sha=` is the host's digest of the key. Once per claim after the first.

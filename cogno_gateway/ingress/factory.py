@@ -8,7 +8,8 @@ channel, so a change is live at once and not at the next start.
 **What this module refuses unless told otherwise:**
 
 * a channel with no secret is built and rejects every delivery. Anybody who learns its address could
-  otherwise write as any contact. ``allow_unverified`` names the providers that may run without one;
+  otherwise write as any contact. ``allow_unverified`` names the providers that may run without one. A secret
+  that was given and has nothing in it is not that: its channel rejects every delivery too, whatever is allowed;
 * credentials that cannot be read are an error, not a channel with nothing in it;
 * an address typed into a row is only called through the guard the host passes, a function of its own over
   :meth:`cogno_gateway.outbound_address.OutboundGuard.guarded_channel_class`.
@@ -120,7 +121,8 @@ def build_channel(cfg: StoredChannelConfig, *, allow_unverified: "Collection[str
 
     * ``allow_unverified``: provider names (as the row spells them) that may run with NO secret, for a web
       widget behind the host's own login or for development. Whoever knows the address of such a channel can
-      write as any contact.
+      write as any contact. It is about a row with none: one whose secret is only spaces, or only characters no
+      screen shows, rejects every delivery.
     * ``guarded_class``: called with the adapter's class for a row that names an address
       (:class:`GuardedClass`). Without it a row that needs the guard is not built.
     * ``trust_unmarked_address=True``: only a row marked with
@@ -144,14 +146,19 @@ def build_channel(cfg: StoredChannelConfig, *, allow_unverified: "Collection[str
     creds = _credentials(cfg.credentials, unreadable_as_empty)
     secret_required = provider not in {str(name).lower() for name in allow_unverified}
     secret = creds.get("secret", "")
-    if secret_required and is_blank(secret):
-        # Said once, here: after this the only sign is a refusal per delivery.
+    if is_blank(secret):
+        # Somebody wrote one and there is nothing in it: that row was not left without a secret on purpose.
+        secret_required = secret_required or bool(secret)
         secret = ""
+    if secret_required and not secret:
+        # Said once, here: after this the only sign is a refusal per delivery.
         logger.warning("event=channel_secret_missing provider=%s tenant_sha=%s", provider, who)
-    config = ChannelConfig(token=creds.get("token", ""), base_url=creds.get("base_url", ""),
+    token = creds.get("token", "")
+    config = ChannelConfig(token="" if is_blank(token) else token, base_url=creds.get("base_url", ""),
                            instance=creds.get("instance", ""), secret=secret,
                            require_secret=secret_required,
-                           extra={k: creds[k] for k in ("verify_token", "graph_version") if creds.get(k)})
+                           extra={k: creds[k] for k in ("verify_token", "graph_version")
+                                  if not is_blank(creds.get(k))})
     if chunk_pacing is not None:
         config.chunk_pacing = chunk_pacing
     mark = creds.get(PUBLIC_ONLY_KEY)
@@ -188,16 +195,20 @@ def register_row(registry: ChannelRegistry, cfg: StoredChannelConfig, *, build: 
     """Build one stored row and open its door, or leave it out. Whether it is live.
 
     The row claims its key first, built or not: a key that two rows hold opens for neither
-    (:class:`~cogno_gateway.ingress.registry.ChannelRegistry`).
+    (:class:`~cogno_gateway.ingress.registry.ChannelRegistry`). A row that ends with no live channel, whatever
+    the reason, is in :meth:`~cogno_gateway.ingress.registry.ChannelRegistry.left_out`.
 
     ``build`` is :func:`build_channel` with the host's options on it (``functools.partial``). ``wrap`` puts the
     host's own layer around the adapter, one that records every send for example; a row whose layer fails is
     left out, because without it the channel would do what the layer is there to stop."""
     try:
-        if not is_blank(cfg.webhook_key):
+        keyless = is_blank(cfg.webhook_key)
+        if keyless:
+            registry.leave_out(cfg.tenant_id, cfg.provider)
+        else:
             registry.claim(cfg.webhook_key, cfg.tenant_id, cfg.provider)
         channel = build(cfg)
-        if channel is None or is_blank(cfg.webhook_key):
+        if channel is None or keyless:
             return False
         if wrap is not None:
             channel = wrap(channel, cfg.tenant_id)
