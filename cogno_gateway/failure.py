@@ -15,7 +15,8 @@ The one definition for every adapter and provisioner:
 * :func:`failure_status` — the ``status=`` of a log line, beside ``error=<class>``;
 * :func:`failure_detail` — ``SendResult.error``;
 * :func:`without_text` — the same failure to RAISE, for a call whose contract is to raise;
-* :func:`redact_token` — Telegram's own words, with the bot token masked.
+* :func:`redact_token` — Telegram's own words, with the bot token masked;
+* :func:`key_sha` — a webhook key, or an address with one in it, in a log line.
 
 A key is not masked out of a text here, with one exception. Masking has to know every form the key can
 take, and a form nobody thought of passes. The exception is Telegram, whose own wording ("chat not
@@ -25,6 +26,7 @@ by its value and by its place in a Bot API address.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -113,6 +115,15 @@ def without_text(exc: Exception) -> Exception:
     except Exception:  # noqa: BLE001 — see the last paragraph above
         pass
     return RuntimeError(detail)
+
+
+def key_sha(secret: object) -> str:
+    """A webhook key, or an address with one in it, as a log line may name it: the first 12 hexadecimal digits
+    of its SHA-256, and ``-`` when it is blank. Two lines about one key match, and who holds the key finds
+    them; who reads them does not get the key. It takes anything and never raises for what it is given: a log
+    field is never why a call fails."""
+    text = str(secret or "")
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12] if text else "-"
 
 
 def redact_token(text: str, token: str) -> str:

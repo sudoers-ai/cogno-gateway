@@ -169,6 +169,11 @@ falling through on a dead connect *or* a dead handshake. `COGNO_HTTP_IP_FAMILY=a
 (default `auto`) if you would rather decide. Certificates and SNI still name the provider — the
 address is chosen below the origin, never by rewriting the URL.
 
+And an answer has a ceiling: at most 32 MiB of one are read (`cogno_gateway.net.MAX_ANSWER_BYTES`, as they come and
+as they open) and for at most 300 seconds (`MAX_ANSWER_SECONDS`). A media file of 16 MiB is 21.3 MiB of base64. An answer is asked for in gzip,
+or plain for a caller that asks for that, and no other coding is opened. What is not read to its end is an
+`AnswerReadError`: the request went out, so a message may have arrived, and it is not sent again.
+
 ## Decoupled from cognition & audio
 
 The gateway imports neither `cogno-anima` nor `cogno-vox`. Inbound audio comes back as **bytes** (`fetch_media`) for the host to run through vox STT; a voice reply is just `OutboundMessage(audio=tts_bytes)`. The host wires the two edges to the pipeline.

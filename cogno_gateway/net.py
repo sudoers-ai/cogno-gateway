@@ -1,5 +1,5 @@
 """
-cogno_gateway.net — how a channel's HTTP client REACHES the provider.
+cogno_gateway.net — how a channel's HTTP client REACHES the provider, and how much of its answer is read.
 
 Every adapter in this package opens its own ``httpx.AsyncClient`` per ``send``/``fetch_media``.
 Until now each one built it the same way and with the same single argument — one ``timeout``
@@ -63,6 +63,12 @@ never longer than the read budget) and leaves ``read`` where the caller set it.
 ``connect_tcp``/``start_tls`` pair, so the first HTTP call already gets the working family; the
 retry above only ever sees a call that has exhausted every family, and pays 2 × connect for it
 rather than multiplying a dead family's wait.
+
+**How much of an answer is read.** :data:`MAX_ANSWER_BYTES` and :data:`MAX_ANSWER_SECONDS` are the most
+of one, whoever answers. An answer is asked for in gzip, the one coding that is opened here, as it
+arrives; in any other it is not read. What is not read to its end is an
+:class:`AnswerReadError`: the request went out, so a message may have arrived, and it is never sent again
+for this.
 """
 
 from __future__ import annotations
@@ -75,7 +81,9 @@ import os
 import re
 import socket
 import ssl
+import time
 import typing
+import zlib
 from dataclasses import dataclass
 
 import httpcore
@@ -92,6 +100,9 @@ __all__ = [
     "CONNECT_TIMEOUT_ENV",
     "DEFAULT_CONNECT_TIMEOUT",
     "FAMILIES_EXHAUSTED",
+    "MAX_ANSWER_BYTES",
+    "MAX_ANSWER_SECONDS",
+    "AnswerReadError",
     "Candidate",
     "FamilyFallbackBackend",
     "FamilyFallbackTransport",
@@ -501,8 +512,91 @@ def install_backend(transport: typing.Any, backend: FamilyFallbackBackend) -> bo
     return True
 
 
+# ── how much of an answer is read ─────────────────────────────────────────────
+#: The most that is read of ONE answer: so many bytes, counted as they came and again as they open, and so
+#: many seconds, counted from when it begins. A media file of 16 MiB is 21.3 MiB of base64, which a link of
+#: 0.6 Mbit/s carries in five minutes. Both are looked up at each answer: a host that takes heavier files
+#: sets them once, when it starts.
+MAX_ANSWER_BYTES: int = 32 * 1024 * 1024
+MAX_ANSWER_SECONDS: float = 300.0
+
+#: The codings the HTTP client may open by itself. An answer that names none of them is plain.
+_CODINGS = frozenset({"gzip", "deflate", "br", "zstd"})
+
+#: Module-level seam so a test can move the clock without waiting.
+_now = time.monotonic
+
+
+class AnswerReadError(httpx.RequestError):
+    """An answer that was not read to its end: it passed :data:`MAX_ANSWER_BYTES` or
+    :data:`MAX_ANSWER_SECONDS`, or it came in a coding that is not opened here, or as gzip that is not gzip, or
+    the connection was lost after it began. The last one of a ``GET`` keeps the error of the HTTP client: what
+    only asks can be asked again.
+
+    The request went out and somebody answered, so what it asked for may be done, and everything about this
+    class says so. It is no ``httpx.TransportError``, after which a send is tried again. It keeps no
+    ``response``: the status of an answer nobody read would pass for a refusal. It has no message, so that
+    ``SendResult.error`` is its name on every channel, and its name has ``ReadError`` in it, the word by which
+    an answer that was lost is known there (:func:`cogno_gateway.relay.delivery.may_have_arrived`)."""
+
+
+def _opened(opener: typing.Any, data: bytes, room: int) -> bytes | None:
+    """``data`` opened, and no more of it than one byte over ``room``. ``None`` when it is not gzip."""
+    try:
+        return opener.decompress(data, room + 1)      # the byte over is how the caller knows that there was more
+    except zlib.error:
+        return None
+
+
+class _Bounded(httpx.AsyncByteStream):
+    """The bytes of an answer as they arrive, opened when they are gzip, up to the two ceilings."""
+
+    def __init__(self, stream: typing.Any, request: httpx.Request, status: int,
+                 codings: typing.Sequence[str]) -> None:
+        self._stream, self._request = stream, request
+        self._status, self._codings = status, codings
+
+    async def __aiter__(self) -> typing.AsyncIterator[bytes]:
+        came = given = 0
+        most, ends = MAX_ANSWER_BYTES, _now() + MAX_ANSWER_SECONDS
+        gzip = list(self._codings) == ["gzip"]
+        opener = zlib.decompressobj(zlib.MAX_WBITS | 16)
+        lost: typing.Any = () if self._request.method == "GET" else httpx.TransportError
+        try:
+            async for chunk in self._stream:
+                came += len(chunk)
+                if self._codings and not gzip:      # an answer with nothing in it has no chunk, and nothing to open
+                    raise self._not_read("encoding", came)
+                if _now() > ends:
+                    raise self._not_read("seconds", came)
+                if came > most:
+                    raise self._not_read("bytes", came)
+                if gzip:
+                    # What follows the end of a gzip is counted and dropped, as the client drops it.
+                    chunk = b"" if opener.eof else _opened(opener, chunk, most - given)
+                    if chunk is None:
+                        raise self._not_read("encoding", came)
+                    if given + len(chunk) > most:
+                        raise self._not_read("bytes", came)
+                given += len(chunk)
+                yield chunk
+        except lost:
+            pass        # raised below: an error raised here would keep this one behind it
+        else:
+            return
+        raise self._not_read("cut", came)
+
+    def _not_read(self, reason: str, came: int) -> AnswerReadError:
+        logger.warning("event=answer_not_read reason=%s status=%d bytes=%d", reason, self._status, came)
+        return AnswerReadError("", request=self._request)
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
 class FamilyFallbackTransport(httpx.AsyncHTTPTransport):
-    """An ``httpx`` transport whose connection pool binds through :class:`FamilyFallbackBackend`.
+    """An ``httpx`` transport whose connection pool binds through :class:`FamilyFallbackBackend`, and which
+    reads no more of an answer than :data:`MAX_ANSWER_BYTES` and :data:`MAX_ANSWER_SECONDS`.
 
     httpx does not expose the pool's network backend, so it is installed on the pool after
     construction. That private attribute is pinned by a test rather than trusted, and if a future
@@ -519,6 +613,19 @@ class FamilyFallbackTransport(httpx.AsyncHTTPTransport):
                                                      connect_timeout=connect_timeout())
         self.backend = candidate if install_backend(self, candidate) else None
 
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """One call, and its answer with the two ceilings on it. It is asked for in gzip, or plain when the
+        caller asked for that."""
+        if request.headers.get("accept-encoding", "").strip().lower() != "identity":
+            request.headers["Accept-Encoding"] = "gzip"
+        response = await super().handle_async_request(request)
+        named = (word.strip().lower() for word in response.headers.get_list("content-encoding", split_commas=True))
+        codings = [word for word in named if word in _CODINGS]
+        if codings == ["gzip"]:
+            del response.headers["content-encoding"]      # it is opened here; the client would open it again
+        response.stream = _Bounded(response.stream, request, response.status_code, codings)
+        return response
+
 
 def build_async_client(config: typing.Any = None, *, timeout: float | None = None,
                        **kwargs: typing.Any) -> httpx.AsyncClient:
@@ -527,11 +634,11 @@ def build_async_client(config: typing.Any = None, *, timeout: float | None = Non
     ``config`` is a ``ChannelConfig`` (its ``timeout`` is the READ budget) or ``None`` with an
     explicit ``timeout``. Everything else is passed through to ``httpx.AsyncClient``.
 
-    Two things are decided here and nowhere else: the connect budget is separated from the read
-    budget (see the module docstring — they are not the same risk), and the transport walks
-    address families. ``httpx.AsyncClient`` is looked up on the module at call time, which is
-    what lets the unit suite swap the whole client for a fake and lets the integration suite swap
-    only the transport."""
+    Three things are decided here and nowhere else: the connect budget is separated from the read
+    budget (see the module docstring — they are not the same risk), the transport walks address
+    families, and it stops reading an answer that goes past the ceilings. ``httpx.AsyncClient`` is
+    looked up on the module at call time, which is what lets the unit suite swap the whole client for
+    a fake and lets the integration suite swap only the transport."""
     read = float(timeout if timeout is not None else getattr(config, "timeout", 15.0) or 15.0)
     connect = min(connect_timeout(), read)
     kwargs.setdefault("timeout", httpx.Timeout(connect=connect, read=read, write=read, pool=read))

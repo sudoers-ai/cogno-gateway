@@ -25,7 +25,8 @@ this module only ever renders into a URL; what it means (a tenant, a workspace, 
 application's decision. Errors come back as ``(ok, description)`` with Telegram's own wording —
 an admin click must surface the reason, never 500 and never claim success. Whatever answered may
 repeat the address it was asked at, and the bot token is in that address, so the wording is given
-with the token masked (:func:`cogno_gateway.failure.redact_token`). A token no address can carry is
+with the token masked (:func:`cogno_gateway.failure.redact_token`). That is for the caller: a log line has
+the status, and the webhook key by its digest. A token no address can carry is
 ``credential_invalid``, and nothing is sent (:mod:`cogno_gateway.credential`).
 
 :class:`NullTelegramRegistrar` is the explicit no-op for an assembly with no public URL: every
@@ -49,7 +50,7 @@ import logging
 from typing import Any, Optional
 
 from cogno_gateway.credential import CREDENTIAL_INVALID, CredentialError, path_credential
-from cogno_gateway.failure import redact_token
+from cogno_gateway.failure import key_sha, redact_token
 from cogno_gateway.net import build_async_client
 
 logger = logging.getLogger(__name__)
@@ -145,12 +146,12 @@ class TelegramWebhookRegistrar:
             resp = await self._post(self._method(token, "setWebhook"), payload)
             ok, desc = _outcome(resp, token)
             if not ok:
-                logger.warning("event=telegram_setwebhook_failed key=%s desc=%s",
-                               webhook_key, desc)
+                logger.warning("event=telegram_setwebhook_failed key_sha=%s status=%d",
+                               key_sha(webhook_key), resp.status_code)
             return ok, desc
         except Exception as exc:  # noqa: BLE001 — an admin click must see the reason
-            logger.warning("event=telegram_setwebhook_error key=%s error=%s",
-                           webhook_key, type(exc).__name__)
+            logger.warning("event=telegram_setwebhook_error key_sha=%s error=%s",
+                           key_sha(webhook_key), type(exc).__name__)
             return False, _not_made("setWebhook", exc)
 
     async def unregister(self, *, token: str, drop_pending: bool = True) -> "tuple[bool, str]":
@@ -184,7 +185,7 @@ class TelegramWebhookRegistrar:
                                     {"drop_pending_updates": drop_pending})
             ok, desc = _outcome(resp, token)
             if not ok:
-                logger.warning("event=telegram_deletewebhook_failed desc=%s", desc)
+                logger.warning("event=telegram_deletewebhook_failed status=%d", resp.status_code)
             return ok, desc
         except Exception as exc:  # noqa: BLE001 — an admin click must see the reason
             logger.warning("event=telegram_deletewebhook_error error=%s", type(exc).__name__)

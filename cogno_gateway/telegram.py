@@ -104,7 +104,8 @@ def _is_transport_error(exc: BaseException) -> bool:
 
     ``httpx.TransportError`` is the whole family where no HTTP response ever existed — connect
     and read timeouts, dropped connections, pool exhaustion, protocol errors. Everything else a
-    send can raise (``HTTPStatusError`` from ``raise_for_status``, at any status) means the server
+    send can raise (``HTTPStatusError`` from ``raise_for_status``, at any status, and
+    ``net.AnswerReadError``, an answer that began and was not read to its end) means the server
     answered, and an answer repeated is the same answer.
 
     This is the ONE predicate the retry turns on. It deliberately does not look at the status

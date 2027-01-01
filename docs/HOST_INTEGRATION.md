@@ -398,7 +398,7 @@ A transport failure is returned (`ok=False`), not raised, so the host decides.
 `error` is the status and the exception's class (`502 HTTPStatusError`, `ReadTimeout`), never the
 exception's text, which may quote the request and its credential. On Telegram it is the provider's own
 wording, with the bot token masked. `fetch_media` RAISES instead: httpx's own classes, with
-`exc.response.status_code` where there was an answer and the same short message.
+`exc.response.status_code` where there was an answer that was read, and the same short message.
 
 **A credential no request can carry is `credential_invalid`, and nothing is sent.** Before there is a
 request, `cogno_gateway.credential` reads the channel's: a header takes printable ASCII with no space at
@@ -521,7 +521,8 @@ production, and a record nobody can read in production is not a record.
 > so on a chunked reply the maybe-duplicate is confined to one chunk rather than re-delivering
 > every chunk that already succeeded. And it turns on `httpx.TransportError` only — no HTTP
 > response ever existed — so no status code is ever retried: a 4xx and a 5xx both mean the
-> server answered, and an answer repeated is the same answer.
+> server answered, and an answer repeated is the same answer. So does an answer that began and was
+> cut on the way (`AnswerReadError`, below): the provider has the message.
 >
 > **The other channels do not do this**, and that asymmetry is not yet expressed in the `Channel`
 > port: `cloud`, `evolution` and `web` still surface the first transport failure to you. A host
@@ -550,6 +551,17 @@ production, and a record nobody can read in production is not a record.
 > are named, because an error that does not say which one failed makes the next person guess.
 > The host is deliberately absent from that string — an Evolution `base_url` is a tenant's own
 > instance.
+
+> **An answer has a ceiling: 32 MiB and 300 seconds** (`cogno_gateway.net.MAX_ANSWER_BYTES`,
+> `MAX_ANSWER_SECONDS`), whoever answers. Past either, or in a coding nobody asked for, the rest is not read:
+> the call fails with `AnswerReadError`, an `httpx.RequestError`, and an `event=answer_not_read` line. So it does when the connection is lost after the answer began, except for a `GET`,
+> which keeps the HTTP client's own error.
+>
+> After a `send` that is `SendResult(ok=False, error="AnswerReadError")`, and it means that the message **may have
+> arrived**, whatever the status was: `relay.delivery.may_have_arrived` says so, and nothing here sends it again.
+> If you read `error` yourself, read it as you read `ReadTimeout`. `fetch_media` raises it. A file of 16 MiB is
+> 21.3 MiB in Evolution's base64, and the largest that comes through there is just under 24 MiB. A host that takes
+> heavier files sets `MAX_ANSWER_BYTES` once, when it starts.
 
 ---
 

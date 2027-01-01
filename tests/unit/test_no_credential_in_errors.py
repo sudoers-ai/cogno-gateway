@@ -400,7 +400,7 @@ async def test_a_registration_refused_with_the_address_in_its_words(wire, caplog
 
     assert ok is False and reason.startswith("Bad Request: no route ") and "[token]" in reason
     (line,) = [r.getMessage() for r in caplog.records if f"event={event}" in r.getMessage()]
-    assert line.endswith(f"desc={reason}")
+    assert line.endswith("status=400") and "no route" not in line
     _assert_clean(reason, *map(_record_surfaces, caplog.records))
 
 

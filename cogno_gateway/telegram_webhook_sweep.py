@@ -34,8 +34,9 @@ resolve DIFFERENT ones take every bot from each other on every pass, so run it i
 text of an exception is written. A line of this module has an outcome from the closed :data:`OUTCOMES`,
 the HTTP status, an exception's CLASS, and the tenant only as the digest ``fingerprint`` makes of it
 (``-`` without one). When Telegram refuses an address, the registrar this pass calls writes the line it
-writes on any registration, ``telegram_setwebhook_failed``: that one does carry the channel's
-``webhook_key`` and Telegram's own description of the refusal, with the token masked.
+writes on any registration, ``telegram_setwebhook_failed``, with the channel's key by its digest and the
+status. Telegram's description is for whoever asks for a registration, and this pass asks for nobody: to
+read why one was refused, register that channel by hand.
 """
 
 from __future__ import annotations
