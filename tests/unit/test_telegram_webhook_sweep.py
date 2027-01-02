@@ -16,6 +16,7 @@ import pytest
 
 from cogno_gateway import TelegramWebhookRegistrar
 from cogno_gateway import telegram_webhook_sweep as sweep
+from cogno_gateway.failure import key_sha
 from cogno_gateway.public_url import PublicUrls
 from cogno_gateway.telegram_provisioning import telegram_webhook_url
 
@@ -207,8 +208,8 @@ async def test_no_line_of_any_outcome_carries_a_token_a_secret_or_an_address(cap
 
 
 # ── the pass a scheduler runs ────────────────────────────────────────────────
-async def test_a_refused_registration_is_quoted_by_the_registrar_and_not_by_the_pass(caplog):
-    """The reason Telegram gives is on the registrar's line, as on any registration; the token on neither."""
+async def test_a_refused_registration_is_told_by_its_status_and_the_digest_of_its_key(caplog):
+    """On the registrar's line, as on any registration. The reason Telegram gives is on neither, nor the token."""
     async def refuse(request):
         return httpx.Response(400, json={"ok": False, "description": "Bad Request: reason from Telegram"})
     async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
@@ -217,7 +218,7 @@ async def test_a_refused_registration_is_quoted_by_the_registrar_and_not_by_the_
                 _Channels(A), public_url=BASE, read_info=_reader(a=(200, DEAD))[0], health=_up,
                 registrar_for=lambda base: TelegramWebhookRegistrar(webhook_base=base, client=client))
     ours = [r.getMessage() for r in caplog.records if r.name.startswith("cogno_gateway")]
-    assert ours == ["event=telegram_setwebhook_failed key=key-a desc=Bad Request: reason from Telegram",
+    assert ours == [f"event=telegram_setwebhook_failed key_sha={key_sha('key-a')} status=400",
                     "event=telegram_webhook_heal outcome=failed tenant_sha=- step=register"]
 
 

@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Security
+- **A provider's answer has a ceiling.** No more than 32 MiB of one are read (`cogno_gateway.net.MAX_ANSWER_BYTES`, as
+  they come and as they open), for no longer than 300 seconds (`MAX_ANSWER_SECONDS`). An answer is asked for in gzip
+  alone, or plain when the caller asks for that, and no other coding is opened. One under the ceilings reads as it did.
+  - What is not read to its end is a new error, `net.AnswerReadError`, an `httpx.RequestError`. `send` returns it as
+    `SendResult(ok=False, error="AnswerReadError")`. The request went out, so the message may have arrived:
+    `may_have_arrived` is true whatever the status was, and it is never sent again.
+  - New log event: `answer_not_read`, with the reason, the status and how many bytes came.
+- **A log line names a webhook key by its digest, and a provider's answer by its status.** `telegram_setwebhook_failed`
+  and `telegram_setwebhook_error` carry `key_sha=`, the first 12 hexadecimal digits of the key's SHA-256;
+  `telegram_setwebhook_failed` and `telegram_deletewebhook_failed` carry `status=`; `webhook_stale` carries
+  `actual_sha=` and `expected_sha=`. A host that reads these lines by field reads the new names. What a caller is given
+  is the same. `cogno_gateway.failure.key_sha` is the digest, for a host that joins lines by it.
 - **A failed provider call never reports the credential it was made with.** An exception of the HTTP client
   may quote its request, so its text no longer reaches a log line, a returned field or a raised message:
   what a failure says is the exception's class and, when the provider answered, the HTTP status. One
@@ -22,9 +34,9 @@
   `SendResult(ok=False, error="credential_invalid")`, `False` from `send_typing`, `(False,
   "credential_invalid")` from the Telegram registrar, and `CredentialError`, an `httpx.LocalProtocolError`,
   from the calls that raise.
-- **Telegram's own words never bring the bot token back.** The reason `register` and `unregister` return, their
-  log line and `SendResult.error` are given with the token masked by its value, however it is written, and by
-  its place in a Bot API address.
+- **Telegram's own words never bring the bot token back.** The reason `register` and `unregister` return and
+  `SendResult.error` are given with the token masked by its value, however it is written, and by its place in a Bot
+  API address.
 - **A missing webhook secret is accepted only by the literal `require_secret=False`.** Any other value keeps
   the check closed, an empty text and a `0` included; `None` is still "unset", the secure default of each
   kind. `WebChannel(require_secret=…)` reads its argument the same way, and `None` there is the same as leaving
@@ -229,6 +241,9 @@
     host the format of an item beforehand.
 
 ### Fixed
+- **A message is not sent again once its answer has begun.** On every channel an answer that is not read to its end is
+  an `AnswerReadError` (`reason=cut` in the line): one request is made, and the message may have arrived. With no answer
+  at all Telegram tries once more, as before, and a `GET` keeps the HTTP client's own error.
 - **A document sent through Evolution carries its file name.** The `sendMedia` body of a document now
   has a `fileName`, from `MediaRef.filename`. Without one, Evolution 2.3.7 named the file after a
   fragment of the media URL and, since it reads the type from the name's extension, delivered it with

@@ -122,6 +122,13 @@ veja `cogno/core/logging.py` no host como referência.
 - **WARNING em `event=ip_family_unavailable`** — o httpx deixou de expor o sítio onde a queda de
   família se instala. O envio continua a funcionar (sem a queda); a linha existe porque uma
   protecção que desaparece em silêncio é pior do que não a ter.
+- **WARNING on `event=answer_not_read`, with `reason=`, `status=` and `bytes=` only.** A server answered and the
+  answer was not read to its end (`AnswerReadError`), so the call failed although the request went out. `reason=` is
+  `bytes` (it passed `MAX_ANSWER_BYTES`, as it came or as it opened), `seconds` (it went on past
+  `MAX_ANSWER_SECONDS`), `encoding` (a coding that is not opened here, or a gzip that is not one) or `cut` (the
+  connection was lost after it began; never for a `GET`). `bytes=` is how many had come. Nothing of the answer, the
+  address or the request goes in. After a send it says that the message may have arrived; for a media file, `bytes`
+  says that the file is heavier than this host takes.
 - **WARNING on `event=public_url_unreachable`, with `url=` and `error=<class>`.** One failed probe of the
   deployment's OWN advertised address (`probe_url`): a fact, not yet an outage, so whoever raises the
   alarm counts how many failed in a row. The address is the operator's and is what providers were told,
@@ -135,9 +142,18 @@ veja `cogno/core/logging.py` no host como referência.
   a milestone every few minutes, not per request. This runs outside any request, so the host's tenant
   context is not there: `tenant_sha=` is the digest the host's `fingerprint` makes, or `-`, and never the
   id. The Bot API URL, the text of an exception and Telegram's own description never go in these two. A
-  registration Telegram refuses leaves the registrar's own WARNING as well, `telegram_setwebhook_failed`,
-  with `key=` and, in `desc=`, that description. Whoever answers may repeat the address it was asked at, so
-  the bot token is masked in it, and in the `desc=` of `telegram_deletewebhook_failed`.
+  registration Telegram refuses leaves the registrar's own WARNING as well, `telegram_setwebhook_failed`. The
+  pass asks for nobody, so the reason is in no line: to read it, register that channel by hand.
+- **The registrar's lines name the webhook key by its digest, `key_sha=`, and an answer by its `status=`.** Neither
+  the key nor the description is in any of them: `telegram_setwebhook_failed` (`key_sha=`, `status=`),
+  `telegram_setwebhook_error` (`key_sha=`, `error=<class>`), `telegram_deletewebhook_failed` (`status=`) and
+  `telegram_deletewebhook_error` (`error=<class>`). `key_sha=` is the first 12 hexadecimal digits of the key's
+  SHA-256 (`cogno_gateway.failure.key_sha`): a host that gives that function as its `digest` reads the same value in
+  every line about one key. The description goes to the caller, with the bot token masked.
+- **WARNING on `event=webhook_stale`, with `instance=`, `reason=url|auth_header`, `actual_sha=` and `expected_sha=`.**
+  Evolution delivers an instance's messages somewhere else, or without the secret. The two are digests of the address
+  it holds (`-` for none) and of the one it should hold, which has the webhook key in it. One `actual_sha=` that comes
+  back on every pass is another writer putting its own address there.
 - **WARNING on `event=outbound_address_refused`, with `surface=` and `reason=` only.** A destination
   somebody typed was not public. `surface=` is the door (`channel_use`, `channel_media`, or the name a host
   gives its own), `reason=` is `internal`, `unresolved` or `invalid`. `internal` is also what a check that

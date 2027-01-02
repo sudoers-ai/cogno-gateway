@@ -10,7 +10,8 @@ that answer with the class and the status. Every other use is listed by this tes
 * every ``raise`` INSIDE a handler, bare, chained or ``from None``: what is raised there keeps the original
   exception as its ``__context__``. A replacement is raised once the handler has ended;
 * the BODY of an answer, or what its request was made of, in a log call, in a raised message or in a
-  returned reason, however many names it went through: whoever answers may repeat the request.
+  returned reason, however many names it went through: whoever answers may repeat the request. The caller who
+  asked may be given the provider's words with the credential masked. A log call may not.
 
 A function that takes an exception as an argument is held to the same rule, or a helper would be the way
 around it.
@@ -44,7 +45,10 @@ ANSWER = {"text", "content", "json", "read", "aread", "iter_text", "iter_lines",
           "reason_phrase", "headers", "request", "url"}
 
 #: Calls that take a text and give back none of it that could be a credential.
-CLEAN_CALLS = {"len", "bool", "int", "float", "isinstance", "type", "redact_token"}
+CLEAN_CALLS = {"len", "bool", "int", "float", "isinstance", "type", "redact_token", "key_sha"}
+
+#: Calls that give back what a provider said, with the credential masked: for whoever asked, never for a line.
+WORDS = {"redact_token", "failure_detail", "_outcome"}
 
 #: Reviewed, one by one: (module, function, the use as written) → why nothing of the request gets out.
 ALLOWED = {
@@ -65,9 +69,6 @@ ALLOWED = {
     ("telegram", "_post", "raise"):
         "ends in the `except CALL_ERRORS` of `send` and `_send_poll`, which return a SendResult and raise "
         "nothing",
-    ("provisioning", "_inspect", "an answer in: actual"):
-        "the address the provider delivers to, which is the finding: the key travels in a header, and no "
-        "address this package registers has it",
     ("outbound_address", "_is_this_machine", "raise"):
         "a local bind that failed, before any request: it holds an errno, and `_verdict` swallows it",
     ("rooms/live/turn", "speak", "quiet.outcome"):
@@ -100,8 +101,9 @@ def _named(called: ast.expr) -> str:
 class _Answer:
     """The names of one function that hold something of an answer, followed through its assignments."""
 
-    def __init__(self, fn: ast.AST) -> None:
+    def __init__(self, fn: ast.AST, *, in_a_line: bool = False) -> None:
         self.names: set[str] = set()
+        self._in_a_line = in_a_line
         known = -1
         while known != len(self.names):
             known = len(self.names)
@@ -128,8 +130,8 @@ class _Answer:
     def holds(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Compare) or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return False
-        if isinstance(node, ast.Call) and _named(node.func) in CLEAN_CALLS:
-            return False
+        if isinstance(node, ast.Call) and _named(node.func) in WORDS | CLEAN_CALLS:
+            return self._in_a_line and _named(node.func) in WORDS
         if isinstance(node, ast.IfExp):
             return self.holds(node.body) or self.holds(node.orelse)
         if isinstance(node, ast.Name):
@@ -141,14 +143,15 @@ class _Answer:
 
 def _answers_out(fn: "ast.FunctionDef | ast.AsyncFunctionDef") -> list[str]:
     """Where ``fn`` writes an answer: a log call, a raise, a reason it returns."""
-    answer, found = _Answer(fn), []
+    answer, line, found = _Answer(fn), _Answer(fn, in_a_line=True), []
     reasons = fn.returns is not None and "tuple[bool, str]" in ast.unparse(fn.returns)
     for node in ast.walk(fn):
         written: list[ast.expr] = []
         if isinstance(node, ast.Call):
             if _named(node.func) in _LEVELS and isinstance(node.func, ast.Attribute) \
                     and "log" in _named(node.func.value).lower():
-                written = [*node.args, *(k.value for k in node.keywords)]
+                found += [f"an answer in: {ast.unparse(w)}"
+                          for w in (*node.args, *(k.value for k in node.keywords)) if line.holds(w)]
             else:
                 written = [k.value for k in node.keywords if k.arg == "error"]
         elif isinstance(node, ast.Raise) and node.exc is not None:
@@ -350,6 +353,9 @@ ANSWERS = {
     "raised": "raise GatewayError(resp.text)",
     "raised, two names later": 'data = resp.json()\n    raise GatewayError(f"refused: {data}")',
     "returned in a field": "return SendResult(ok=False, error=resp.text)",
+    "masked, in a log line": 'logger.warning("refused: %s", redact_token(resp.text, self._token))',
+    "masked by a helper": 'ok, desc = _outcome(resp, token)\n    logger.warning("refused: %s", desc)',
+    "masked by the other helper": 'logger.warning("refused: %s", failure_detail(exc, token=token))',
 }
 
 
@@ -368,7 +374,8 @@ def test_the_reader_sees_an_answer_returned_as_the_reason():
     'logger.warning("refused: status=%s bytes=%d", resp.status_code, len(resp.content))',
     'logger.warning("refused" if resp.json() else "empty")',
     "return resp.json()",
-    'logger.warning("refused: %s", redact_token(resp.text, self._token))',
+    "return SendResult(ok=False, error=redact_token(resp.text, self._token))",
+    'logger.warning("another address: %s", key_sha(resp.json().get("url")))',
 ])
 def test_the_reader_passes_what_only_measures_an_answer(line):
     assert _read("planted", _ANSWERED.format("object", line)).found == []

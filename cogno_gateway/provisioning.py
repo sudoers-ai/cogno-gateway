@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Protocol, runtime_checkable
 
 from cogno_gateway.credential import header_credential
-from cogno_gateway.failure import CALL_ERRORS, without_text
+from cogno_gateway.failure import CALL_ERRORS, key_sha, without_text
 from cogno_gateway.net import build_async_client
 
 logger = logging.getLogger("cogno_gateway.provisioning")
@@ -337,16 +337,17 @@ class EvolutionWhatsAppProvisioner:
         # Staleness is URL *or* auth header: a re-register that kept the URL but dropped
         # ``headers.apikey`` (a pre-fix operator script did exactly that) leaves a webhook whose
         # every delivery the channel rejects — same outage, invisible to a URL-only check.
-        # Never log the header values themselves, only which check failed.
+        # Never log the header values themselves, only which check failed, nor an address: each of the two
+        # goes by its digest.
         header_ok = (not self._webhook_secret
                      or (record.get("headers") or {}).get("apikey", "") == self._webhook_secret)
         if actual == expected and header_ok:
             return WhatsAppStatus(state=state, instance=instance,
                                   webhook_url=actual, webhook_ok=True), expected
 
-        logger.warning("event=webhook_stale instance=%s reason=%s actual=%s expected=%s",
+        logger.warning("event=webhook_stale instance=%s reason=%s actual_sha=%s expected_sha=%s",
                        instance, "url" if actual != expected else "auth_header",
-                       actual, expected)
+                       key_sha(actual), key_sha(expected))
         return WhatsAppStatus(state=state, instance=instance,
                               webhook_url=actual, webhook_ok=False), expected
 
