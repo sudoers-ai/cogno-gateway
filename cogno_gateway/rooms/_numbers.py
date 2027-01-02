@@ -9,6 +9,7 @@ from typing import Any, Optional
 MOST = 2 ** 31 - 1
 
 
+# The same answer as `cogno_homeo.vocabulary.figures.finite`.
 def finite(value: Any) -> "Optional[float]":
     """``value`` as a finite float, or ``None``: a bool, text, NaN, an infinity and a whole number too
     long for a float are not one."""

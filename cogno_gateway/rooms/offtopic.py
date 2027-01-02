@@ -45,6 +45,7 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 #: The words that turn a list value on for EVERY tenant.
+# The same words as `cogno_homeo.vocabulary.switches.ON`.
 AFFIRMATIVE = frozenset({"1", "true", "yes", "on"})
 
 
